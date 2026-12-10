@@ -1,0 +1,27 @@
+start:
+  fields:
+    duration_minutes:
+      example: 60
+      selector:
+        number: {min: 0, max: 300, step: 30, unit_of_measurement: min}
+    delay_minutes:
+      example: 0
+      selector:
+        number: {min: 0, max: 600, step: 30, unit_of_measurement: min}
+stop:
+cancel:
+reset_error:
+configure:
+  fields:
+    entities:
+      selector:
+        object:
+    settings:
+      selector:
+        object:
+    simulation:
+      selector:
+        boolean:
+    parallel_factor:
+      selector:
+        number: {min: 1, max: 16}

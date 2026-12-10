@@ -1,0 +1,64 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "ТЕХНіКА Generator",
+        "description": "Soft start and soft stop of a generator through Gen Force and Gen Shaving. After adding, open the «ТЕХНіКА Генератор» card and choose the entities in its settings (gear). Simulation is on at first."
+      }
+    },
+    "abort": {
+      "already_configured": "Already added.",
+      "single_instance_allowed": "Already added."
+    }
+  },
+  "services": {
+    "start": {
+      "name": "Start generator",
+      "description": "Soft start: now, for a time or after a delay.",
+      "fields": {
+        "duration_minutes": {
+          "name": "Duration, min",
+          "description": "0 — no limit; 30…300, step 30."
+        },
+        "delay_minutes": {
+          "name": "Delay, min",
+          "description": "0 — now; 30…600, step 30 (needs a duration)."
+        }
+      }
+    },
+    "stop": {
+      "name": "Soft stop",
+      "description": "Lower the limit step by step, switch Gen Force off, restore the target."
+    },
+    "cancel": {
+      "name": "Cancel scheduled start",
+      "description": "Works even when the inverter is offline."
+    },
+    "reset_error": {
+      "name": "Reset error",
+      "description": "Only after checking the generator is disconnected."
+    },
+    "configure": {
+      "name": "Configure",
+      "description": "Entities, numbers and simulation (called by the card).",
+      "fields": {
+        "entities": {
+          "name": "Entities",
+          "description": "limit, force, power, connected, …"
+        },
+        "settings": {
+          "name": "Settings",
+          "description": "initial, step, interval, max_target, …"
+        },
+        "simulation": {
+          "name": "Simulation",
+          "description": "No writes to the inverter."
+        },
+        "parallel_factor": {
+          "name": "Inverters",
+          "description": "For the total limit shown."
+        }
+      }
+    }
+  }
+}

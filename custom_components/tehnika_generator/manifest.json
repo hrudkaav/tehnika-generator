@@ -1,0 +1,15 @@
+{
+  "domain": "tehnika_generator",
+  "name": "ТЕХНіКА Генератор",
+  "version": "0.1.0",
+  "codeowners": ["@hrudkaav"],
+  "config_flow": true,
+  "documentation": "https://github.com/hrudkaav/tehnika-generator",
+  "issue_tracker": "https://github.com/hrudkaav/tehnika-generator/issues",
+  "iot_class": "calculated",
+  "integration_type": "service",
+  "single_config_entry": true,
+  "requirements": [],
+  "dependencies": ["http", "frontend", "sensor"],
+  "after_dependencies": ["solarman", "logbook"]
+}

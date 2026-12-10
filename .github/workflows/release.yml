@@ -1,0 +1,40 @@
+# Creates release vX.Y.Z when the version in manifest.json changes on main.
+# The Marketplace (HACS) installs the integration from that release.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - custom_components/**
+      - CHANGELOG.md
+      - hacs.json
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        run: |
+          V=$(python3 -c "import json;print(json.load(open('custom_components/tehnika_generator/manifest.json'))['version'])")
+          C=$(grep -oP 'VERSION = "\K[^"]+' custom_components/tehnika_generator/const.py)
+          [ "$V" = "$C" ] || { echo "manifest $V != const $C"; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - name: Tests
+        run: python3 -m unittest discover -s tests -q
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${{ steps.v.outputs.version }}
+          if gh release view "v$V" >/dev/null 2>&1; then echo "v$V exists"; exit 0; fi
+          awk -v v="$V" '$0 ~ "^## "v" " {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md > notes.md
+          printf '\nВстановлення й оновлення: Маркетплейс (HACS) → Користувацькі репозиторії → тип Integration.\n' >> notes.md
+          gh release create "v$V" --title "ТЕХНіКА Генератор $V" --notes-file notes.md
