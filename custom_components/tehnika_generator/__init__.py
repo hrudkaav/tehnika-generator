@@ -134,6 +134,7 @@ def _register_services(hass: HomeAssistant) -> None:
         vol.Optional("settings"): dict,
         vol.Optional("simulation"): cv.boolean,
         vol.Optional("parallel_factor"): vol.All(vol.Coerce(int), vol.Range(min=1, max=16)),
+        vol.Optional("devices"): list,
     }, extra=vol.PREVENT_EXTRA))
 
 
@@ -146,7 +147,7 @@ class Controller:
         self.unsub = None
         self.latest: Observation | None = None
         # Simulation is on until the owner switches it off in the card.
-        self.conf = {"simulation": True, "parallel_factor": 1,
+        self.conf = {"simulation": True, "parallel_factor": 1, "devices": None,
                      "entities": {**{k: "" for k in SINGLE}, **{k: [] for k in MULTI}},
                      "settings": asdict(Settings())}
         self.engine = Engine(Settings())
@@ -158,6 +159,8 @@ class Controller:
         conf = saved.get("conf") or {}
         self.conf["simulation"] = bool(conf.get("simulation", True))
         self.conf["parallel_factor"] = int(conf.get("parallel_factor", 1) or 1)
+        devices = conf.get("devices")
+        self.conf["devices"] = [str(d) for d in devices] if isinstance(devices, list) else None
         self.conf["entities"].update({k: v for k, v in (conf.get("entities") or {}).items()
                                       if k in SINGLE + MULTI})
         self.conf["settings"].update(conf.get("settings") or {})
@@ -197,6 +200,9 @@ class Controller:
                                      if k in {f.name for f in fields(Settings)}})
         if "parallel_factor" in data:
             conf["parallel_factor"] = int(data["parallel_factor"])
+        if "devices" in data:
+            # Inverters of the generator system, chosen in the card; only used to prefill the card.
+            conf["devices"] = list(dict.fromkeys(str(d) for d in (data["devices"] or []) if d))[:16]
         if "simulation" in data:
             conf["simulation"] = bool(data["simulation"])
         settings = _settings_from(conf["settings"])
@@ -354,6 +360,12 @@ class Controller:
                                                     int(data.get("delay_minutes", 0)) * 60)
             elif name == "stop":
                 self.engine.request_stop(now, o)
+            elif name == "reset_error" and self.conf["simulation"]:
+                # In simulation «Скинути» always returns everything to the start: nothing real to check.
+                self.engine.reset_simulation(now)
+                cfg = self.engine.cfg
+                self.sim = {"limit": max(cfg.initial, cfg.max_target * .8), "force": False,
+                            "connected": False, "due": None}
             elif name == "reset_error":
                 self.engine.clear_error(now, o)
             try:
@@ -424,6 +436,6 @@ class Controller:
             "duration_minutes": s.duration // 60,
             "journal": s.journal[-JOURNAL_ATTR:],
             "config": {"entities": self.conf["entities"], "settings": asdict(cfg),
-                       "parallel_factor": factor},
+                       "parallel_factor": factor, "devices": self.conf["devices"]},
             "server_at": time.time(),
         }

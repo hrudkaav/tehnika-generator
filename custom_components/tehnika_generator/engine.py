@@ -224,6 +224,12 @@ class Engine:
         self.s.stop_at = self.s.start_at = None
         self.log(now, "Помилку скинуто після перевірки стану")
 
+    def reset_simulation(self, now):
+        """Simulation only: back to «off» from any phase; the journal is kept."""
+        journal, seq = self.s.journal, self.s.log_seq
+        self.s = Session(journal=journal, log_seq=seq)
+        self.log(now, "Імітацію скинуто: усе повернуто в початковий стан")
+
     def restart(self, now):
         # No command is replayed automatically across an uncertain shutdown.
         if self.s.phase == "scheduled":

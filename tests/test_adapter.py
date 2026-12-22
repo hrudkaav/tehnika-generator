@@ -239,6 +239,50 @@ class AdapterTests(unittest.TestCase):
                 await c.act("configure", {"settings": {"step": 2000}})
         asyncio.run(go())
 
+    def test_simulation_reset_leaves_a_stuck_stop(self):
+        """Simulation with a threshold below start × inverters: the stop cannot finish; «Скинути» still works."""
+        hass = Inverter()
+        c = adapter.Controller(hass)
+
+        async def go():
+            await c.load()
+            await c.act("configure", {"settings": {**SETTINGS, "unload_power": 2200}, "parallel_factor": 3})
+            await c.act("start", {})
+            for _ in range(400):
+                Clock.t += 1
+                await c.tick(None)
+                if c.engine.s.phase == "ramping":
+                    break
+            await c.act("stop", {})
+            for _ in range(400):
+                Clock.t += 1
+                await c.tick(None)
+                if c.engine.s.phase in ("off", "error"):
+                    break
+            self.assertEqual(c.engine.s.phase, "error")
+            await c.act("reset_error", {})
+            self.assertEqual(c.engine.s.phase, "off")
+            self.assertFalse(c.sim["force"])
+            await c.act("start", {})                         # a new test can start right away
+            self.assertNotEqual(c.engine.s.phase, "off")
+            self.assertEqual([x for x in hass.calls], [])    # nothing ever went to the inverter
+        asyncio.run(go())
+
+    def test_system_devices_are_saved(self):
+        hass = Inverter()
+        c = adapter.Controller(hass)
+
+        async def go():
+            await c.load()
+            self.assertIsNone(c.attributes()["config"]["devices"])
+            await c.act("configure", {"devices": ["dev_a", "dev_b", "dev_a"]})
+            self.assertEqual(c.attributes()["config"]["devices"], ["dev_a", "dev_b"])
+            c2 = adapter.Controller(hass)
+            c2.store.data = c.store.data
+            await c2.load()
+            self.assertEqual(c2.conf["devices"], ["dev_a", "dev_b"])
+        asyncio.run(go())
+
 
 if __name__ == "__main__":
     unittest.main()

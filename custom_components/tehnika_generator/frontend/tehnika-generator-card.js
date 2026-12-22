@@ -4,7 +4,7 @@
  * License: CC BY-NC-SA 4.0 · канал «ТЕХНіКА» · https://www.youtube.com/@TEXHiKA2024
  */
 (() => {
-  const VERSION = "0.2.0";
+  const VERSION = "0.2.1";
   const DOMAIN = "tehnika_generator";
   const DEFAULT_ENTITY = "sensor.tehnika_generator";
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -183,13 +183,29 @@
     const withLimit = devices.filter((d) => candidates(limit, hass, { self }).some((c) => c.device === d && c.exact));
     return withLimit[0] || devices[0] || "";
   }
+  // Inverters of the generator system: the saved choice, else the Master and inverters of its model.
+  function guessSystem(hass, found, master, entities, saved) {
+    if (Array.isArray(saved)) {
+      const kept = saved.filter((id) => found.includes(id));
+      if (kept.length) return kept;
+    }
+    const model = master && hass?.devices?.[master]?.model;
+    if (model) return found.filter((id) => id === master || hass.devices[id]?.model === model);
+    const bound = new Set();
+    for (const v of Object.values(entities || {})) for (const id of [].concat(v || [])) {
+      const dev = hass?.entities?.[id]?.device_id;
+      if (dev && found.includes(dev)) bound.add(dev);
+    }
+    if (bound.size) { if (master) bound.add(master); return found.filter((id) => bound.has(id)); }
+    return [...found];
+  }
   // Proposal for every slot: { ids:[…] sure picks, probable:[candidates] }.
-  function planMatches(hass, { devices = [], master = "", entities = {}, self = DEFAULT_ENTITY } = {}) {
+  function planMatches(hass, { devices = [], master = "", entities = {}, self = DEFAULT_ENTITY, exclude = [] } = {}) {
     const plan = {};
     const used = new Set();
     for (const [key, value] of Object.entries(entities || {})) (Array.isArray(value) ? value : [value]).filter(Boolean).forEach((id) => used.add(id));
     for (const slot of AUTO) {
-      const list = candidates(slot, hass, { self, master, devices });
+      const list = candidates(slot, hass, { self, master, devices }).filter((c) => !exclude.includes(c.device));
       let ids = [];
       if (slot.perDevice && devices.length) {
         for (const d of devices) {
@@ -230,7 +246,8 @@
       --g-warn:#f2b632; --g-warn-ink:#f2c45a; --g-warn-soft:#3a3018; --g-err:#ff7b6e; --g-err-soft:#3d2220; --g-idle-soft:#30382a; }
     ha-card { background:var(--g-bg); color:var(--g-ink); border-radius:var(--ha-card-border-radius, 12px); overflow:hidden;
       font-family:Roboto, "Noto Sans", system-ui, sans-serif; }
-    .wrap { padding:12px; display:grid; gap:10px; }
+    .wrap { padding:12px; display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; }
+    .wrap > *, .slot > *, .list > * { min-width:0; }
     button { font:inherit; color:inherit; }
     .head { display:flex; align-items:center; gap:10px; }
     .ico { width:42px; height:42px; border-radius:50%; display:grid; place-items:center; flex:none; background:var(--g-idle-soft); color:var(--g-muted); }
@@ -297,6 +314,7 @@
     .devs { display:flex; gap:6px; flex-wrap:wrap; }
     .dev { min-height:40px; border-radius:999px; border:1px solid var(--g-edge); background:var(--g-face); font-size:13px; font-weight:600; padding:0 14px; cursor:pointer; }
     .dev[aria-pressed="true"] { border:1.5px solid var(--g-accent); background:var(--g-accent-soft); font-weight:700; }
+    .dev { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .auto { display:flex; align-items:center; gap:10px; border-radius:12px; padding:10px 12px; background:var(--g-accent); color:var(--g-accent-ink); }
     .auto div { flex:1; min-width:0; } .auto b { display:block; font-size:15px; } .auto span { font-size:12.5px; }
     .auto .b { background:var(--g-tile); color:var(--g-accent); border:0; padding:0 12px; font-weight:800; }
@@ -311,7 +329,7 @@
     .slot[data-state="probable"] .slot-head em { color:var(--g-warn-ink); }
     .slot-head small { font-size:11.5px; color:var(--g-muted); text-align:right; }
     .ent { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13.5px; }
-    .ent span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+    .ent span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
     .ent small { display:block; font-size:11px; color:var(--g-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .ent em { font-style:normal; font-size:12.5px; color:var(--g-muted); flex:none; }
     .x { width:36px; height:36px; border:0; background:transparent; color:var(--g-err); font-size:18px; cursor:pointer; flex:none; border-radius:8px; }
@@ -325,7 +343,7 @@
     .num span { font-size:12.5px; font-weight:600; } .num small { font-size:11px; color:var(--g-muted); }
     .num input, .search input { width:100%; box-sizing:border-box; height:42px; border-radius:9px; border:1px solid var(--g-edge); background:var(--g-tile); color:var(--g-ink); padding:0 10px; font:inherit; font-size:15px; }
     .sim { display:flex; gap:10px; align-items:center; justify-content:space-between; background:var(--g-face); border:1.5px solid var(--g-warn); border-radius:10px; padding:9px 10px; }
-    .sim b { font-size:14px; } .sim small { display:block; font-size:12px; color:var(--g-muted); margin-top:2px; }
+    .sim div { min-width:0; } .sim b { font-size:14px; } .sim small { display:block; font-size:12px; color:var(--g-muted); margin-top:2px; }
     .switch { width:46px; height:26px; border-radius:13px; border:0; background:var(--g-edge); position:relative; cursor:pointer; flex:none; }
     .switch::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:transform .2s; }
     .switch[aria-checked="true"] { background:var(--g-warn); } .switch[aria-checked="true"]::after { transform:translateX(20px); }
@@ -425,7 +443,10 @@
       if (phase === "connecting") return `Чекаю підключення · ще ${span((a.deadline ?? now) - now)}`;
       if (phase === "ramping") return `Набір · сходинка ${a.step || 0} з ${a.steps || "—"}${a.next_at && a.next_at > now ? ` · ще ${span(a.next_at - now)}` : ""}`;
       if (phase === "running") return a.stop_at ? `Працює · зупинка о ${this.hhmm(a.stop_at)} (ще ${span(a.stop_at - now)})` : "Працює · без обмеження часу";
-      if (phase === "unloading") return `Плавна зупинка · сходинка ${a.step || 0} з ${a.steps || "—"}${a.next_at && a.next_at > now ? ` · ще ${span(a.next_at - now)}` : ""}`;
+      if (phase === "unloading") {
+        if (!a.steps || (a.step || 0) >= a.steps) return "Плавна зупинка · ліміт уже мінімальний, чекаю зниження навантаження";
+        return `Плавна зупинка · сходинка ${a.step || 0} з ${a.steps}${a.next_at && a.next_at > now ? ` · ще ${span(a.next_at - now)}` : ""}`;
+      }
       if (STOPPING.has(phase)) return `${a.phase_label || "Зупинка"}${a.deadline ? ` · ще ${span(a.deadline - now)}` : ""}`;
       const missing = (a.missing || []).length;
       return `Вимкнено${a.power_w != null ? ` · ${kw(a.power_w)} кВт` : ""}${missing && a.simulation !== false ? " · сутності не вибрано" : ""}`;
@@ -485,6 +506,7 @@
         this.view = "main"; this.toast = null; this.draft = null; return this.render();
       }
       if (act === "master") { this.ensureDraft().master = b.dataset.id; this.replan(); return this.render(); }
+      if (act === "sys") { this.toast = null; this.toggleSystem(b.dataset.id); return this.render(); }
       if (act === "accept-all") return this.acceptAll();
       if (act === "take") { this.bind(b.dataset.slot, b.dataset.ids.split(",").filter(Boolean)); return this.render(); }
       if (act === "pick") { this.view = "pick"; this.picking = b.dataset.slot; this.search = ""; this.allTypes = false; return this.render(); }
@@ -514,6 +536,8 @@
         const d = this.ensureDraft();
         if (t.dataset.num === "parallel_factor") d.parallel_factor = t.value;
         else { d.settings[t.dataset.num] = t.value; if (t.dataset.num === "max_target") d.targetNote = ""; }
+        const warn = this.shadowRoot.querySelector("[data-warn]");
+        if (warn) { const text = this.unloadWarning(); warn.hidden = !text; warn.textContent = text; }
       }
     }
 
@@ -534,16 +558,21 @@
         const c = this.a.config || {};
         const entities = JSON.parse(JSON.stringify(c.entities || {}));
         for (const s of SLOTS) if (entities[s.key] == null) entities[s.key] = s.multi ? [] : "";
-        const devices = findInverters(this._hass, this.config.entity);
+        const found = findInverters(this._hass, this.config.entity);
+        let master = guessMaster(this._hass, found, entities, this.config.entity);
+        const system = guessSystem(this._hass, found, master, entities, c.devices);
+        if (system.length && !system.includes(master)) master = system[0];
+        const firstChoice = found.length > 0 && !Array.isArray(c.devices);
         this.draft = {
-          entities, devices,
-          master:guessMaster(this._hass, devices, entities, this.config.entity),
+          entities, found, devices:system, master,
           settings:{ ...(c.settings || {}) },
-          parallel_factor:(c.parallel_factor ?? 1) === 1 && !SLOTS.some((s) => [].concat(entities[s.key] || []).length) ? Math.max(1, devices.length) : (c.parallel_factor ?? 1),
+          parallel_factor:firstChoice ? Math.max(1, system.length) : (c.parallel_factor ?? 1),
           simulation:this.a.simulation !== false,
           confirmLive:false,
           targetNote:"",
+          pruneNote:"",
         };
+        this.prune();
         this.replan();
       }
       return this.draft;
@@ -551,7 +580,39 @@
     replan() {
       const d = this.draft;
       if (!d) return;
-      d.plan = planMatches(this._hass, { devices:d.devices, master:d.master, entities:d.entities, self:this.config.entity });
+      const exclude = d.found.filter((id) => !d.devices.includes(id));
+      d.plan = planMatches(this._hass, { devices:d.devices, master:d.master, entities:d.entities, self:this.config.entity, exclude });
+    }
+    // Entities of inverters outside the generator system are taken out of the draft (shown before saving).
+    prune() {
+      const d = this.draft, out = new Set(d.found.filter((id) => !d.devices.includes(id)));
+      if (!out.size) { d.pruneNote = ""; return; }
+      let n = 0;
+      for (const slot of SLOTS) {
+        const dev = (id) => this._hass.entities?.[id]?.device_id;
+        if (slot.multi) {
+          const before = d.entities[slot.key] || [];
+          d.entities[slot.key] = before.filter((id) => !out.has(dev(id)));
+          n += before.length - d.entities[slot.key].length;
+        } else if (d.entities[slot.key] && out.has(dev(d.entities[slot.key]))) { d.entities[slot.key] = ""; n++; }
+      }
+      d.pruneNote = n ? `Прибрано сутності інверторів поза системою генератора: ${n}. Збережіть, щоб застосувати.` : "";
+    }
+    toggleSystem(id) {
+      const d = this.ensureDraft();
+      const on = d.devices.includes(id);
+      if (on && d.devices.length === 1) { this.toast = { text:"Хоча б один інвертор має бути в системі генератора.", ok:false }; return; }
+      d.devices = on ? d.devices.filter((x) => x !== id) : d.found.filter((x) => x === id || d.devices.includes(x));
+      if (!d.devices.includes(d.master)) d.master = d.devices[0];
+      d.parallel_factor = d.devices.length;
+      this.prune();
+      this.replan();
+    }
+    unloadWarning() {
+      const d = this.draft, n = (v) => Number(String(v ?? "").replace(",", "."));
+      const initial = n(d.settings.initial), unload = n(d.settings.unload_power), f = Math.max(1, Math.round(n(d.parallel_factor) || 1));
+      if (!isFinite(initial) || !isFinite(unload) || unload > initial * f) return "";
+      return `«Поріг розвантажено» (${unload} Вт) не більший за Старт × інвертори (${initial} × ${f} = ${initial * f} Вт). На мінімальному ліміті генератор може віддавати більше за поріг, і плавна зупинка не завершиться. Збільште поріг (у «Додатково») або зменште Старт.`;
     }
     isEmpty(key) { const v = this.draft.entities[key]; return Array.isArray(v) ? !v.length : !v; }
     bind(key, ids) {
@@ -592,7 +653,9 @@
       }
       const settings = {};
       for (const [k, v] of Object.entries(d.settings)) { const n = Number(String(v).replace(",", ".")); if (isFinite(n)) settings[k] = n; }
-      const ok = await this.call("configure", { entities:d.entities, settings, simulation:d.simulation, parallel_factor:Math.max(1, Math.round(Number(d.parallel_factor) || 1)) });
+      const payload = { entities:d.entities, settings, simulation:d.simulation, parallel_factor:Math.max(1, Math.round(Number(d.parallel_factor) || 1)) };
+      if (d.found.length) payload.devices = d.devices;
+      const ok = await this.call("configure", payload);
       if (ok) { this.draft = null; this.view = "main"; this.toast = { text:"Збережено на сервері.", ok:true, at:Date.now() }; this.render(); }
     }
 
@@ -660,7 +723,10 @@
           <button class="b danger ${canStop ? "" : "s3"}${this.armed === "reset" ? " armed" : ""}" data-act="reset">${this.armed === "reset" ? "Так, скинути" : "Скинути"}</button>
           <button class="b" data-act="journal">Журнал</button></div>`;
       } else if (STOPPING.has(phase)) {
-        btns = `<div class="btns"><button class="b s4" data-act="details" aria-expanded="${this.details}">${this.details ? "Сховати подробиці" : "Подробиці"}</button></div>`;
+        btns = sim
+          ? `<div class="btns"><button class="b s2" data-act="details" aria-expanded="${this.details}">${this.details ? "Сховати" : "Подробиці"}</button>
+            <button class="b danger s2${this.armed === "reset" ? " armed" : ""}" data-act="reset">${this.armed === "reset" ? "Точно скинути?" : "Скинути імітацію"}</button></div>`
+          : `<div class="btns"><button class="b s4" data-act="details" aria-expanded="${this.details}">${this.details ? "Сховати подробиці" : "Подробиці"}</button></div>`;
       } else {
         btns = `<div class="btns"><button class="b stop s3${this.armed === "stop" ? " armed" : ""}" data-act="stop">${this.armed === "stop" ? "Точно зупинити?" : "Плавна зупинка"}</button>
           <button class="b" data-act="details" aria-expanded="${this.details}">${this.details ? "Сховати" : "Подробиці"}</button></div>`;
@@ -694,7 +760,7 @@
           <div class="tile"><span>Сходинка</span><b>${a.steps ? `${a.step} / ${a.steps}` : "—"}</b><em>крок ${kw((settings.step || 0) * factor)} кВт · ${settings.interval || "—"} с</em></div>
         </div>
         ${a.message && phase !== "error" ? `<p class="note">${esc(a.message)}</p>` : ""}
-        ${phase === "error" ? `<p class="note">Скинути помилку можна, коли генератор від’єднано, а ліміт повернуто до цілі.</p>` : ""}
+        ${phase === "error" ? `<p class="note">${a.simulation !== false ? "В імітації «Скинути» повертає все в початковий стан." : "Скинути помилку можна, коли генератор від’єднано, а ліміт повернуто до цілі."}</p>` : ""}
         <details data-journal${this.journalOpen ?? (phase === "error") ? " open" : ""}><summary>Журнал · ${journal.length}</summary>
           <div class="journal">${journal.map((j) => `<div data-kind="${esc(j.kind)}"><time>${this.hhmmss(j.at)}</time><span>${esc(j.text)}</span></div>`).join("") || `<p class="note">Подій ще немає.</p>`}</div>
           <p class="note">Повна історія — у «Журнал подій» Home Assistant.</p></details>
@@ -751,9 +817,13 @@
       const offer = AUTO.filter((s) => this.isEmpty(s.key) && d.plan[s.key]?.ids.length).length;
       const need = AUTO.filter((s) => s.need);
       const ready = need.filter((s) => !this.isEmpty(s.key) || d.plan[s.key]?.ids.length).length;
-      const devs = d.devices.length ? `<h3>Інвертори (знайдено ${d.devices.length})</h3>
-        <div class="devs" role="group" aria-label="Master">${d.devices.map((id, i) => `<button class="dev" data-act="master" data-id="${esc(id)}" aria-pressed="${id === d.master}">${esc(deviceName(this._hass, id) || `Інвертор ${i + 1}`)}${id === d.master && d.devices.length > 1 ? " · Master" : ""}</button>`).join("")}</div>
-        ${d.devices.length > 1 ? `<p class="note">Натисніть на Master. Ліміт, Gen Force і напруга беруться з нього, потужність і підключення — з усіх.</p>` : ""}` : "";
+      const name = (id) => deviceName(this._hass, id) || `Інвертор ${d.found.indexOf(id) + 1}`;
+      const devs = d.found.length ? `<h3>Інвертори з генератором (знайдено ${d.found.length})</h3>
+        <div class="devs" role="group" aria-label="Інвертори з генератором">${d.found.map((id) => `<button class="dev" data-act="sys" data-id="${esc(id)}" aria-pressed="${d.devices.includes(id)}">${d.devices.includes(id) ? "✓ " : ""}${esc(name(id))}</button>`).join("")}</div>
+        <p class="note">${d.found.length > 1 ? "Увімкніть лише ті інвертори, до яких підключено генератор. " : ""}${d.devices.length > 1 ? "Потужність і підключення беруться з усіх увімкнених." : ""}</p>
+        ${d.devices.length > 1 ? `<h3>Master</h3><div class="devs" role="group" aria-label="Master">${d.devices.map((id) => `<button class="dev" data-act="master" data-id="${esc(id)}" aria-pressed="${id === d.master}">${esc(name(id))}</button>`).join("")}</div>
+          <p class="note">Ліміт, Gen Force і напруга беруться з Master.</p>` : ""}
+        ${d.pruneNote ? `<div class="alert warn">${esc(d.pruneNote)}</div>` : ""}` : "";
       const auto = offer ? `<div class="auto"><div><b>Автопідбір: ${ready} з ${need.length} обов’язкових</b><span>Зелені — впевнені збіги. Жовті перевірте самі.</span></div>
         <button class="b" data-act="accept-all">Прийняти зелені</button></div>` : "";
       const num = (n) => `<label class="num"><span>${esc(n.label)}, ${esc(n.unit)}</span><input inputmode="decimal" data-num="${n.key}" value="${esc(d.settings[n.key] ?? "")}">${n.hint ? `<small>${esc(n.hint)}</small>` : ""}</label>`;
@@ -769,8 +839,9 @@
         <div class="nums">${NUMBERS.filter((n) => n.main).map(num).join("")}
           <label class="num"><span>Інверторів у паралелі</span><input inputmode="numeric" data-num="parallel_factor" value="${esc(d.parallel_factor)}"><small>для показу сумарної межі</small></label></div>
         ${d.targetNote ? `<p class="note">${esc(d.targetNote)}</p>` : ""}
+        <div class="alert warn" data-warn ${this.unloadWarning() ? "" : "hidden"}>${esc(this.unloadWarning())}</div>
         <p class="note">Ліміти — значення, які записуються в Gen Shaving (у паралелі — у Master). Запуск можливий, лише якщо поточний ліміт не менший за старт і не більший за дозволену ціль.</p>
-        <details><summary>Додатково: пороги й очікування</summary><div class="nums">${NUMBERS.filter((n) => !n.main).map(num).join("")}</div></details>
+        <details${this.unloadWarning() ? " open" : ""}><summary>Додатково: пороги й очікування</summary><div class="nums">${NUMBERS.filter((n) => !n.main).map(num).join("")}</div></details>
         <div class="sim"><div><b>Імітація</b><small>${d.simulation ? "Увімкнено: усі кроки проходять без запису в інвертор." : "Вимкнено: команди йдуть в інвертор."}</small></div>
           <button class="switch" role="switch" aria-checked="${d.simulation}" data-act="sim" aria-label="Імітація"></button></div>
         ${!d.simulation && this.a.simulation !== false ? `<label class="confirm"><input type="checkbox" data-confirm ${d.confirmLive ? "checked" : ""}>
@@ -816,7 +887,7 @@
     }
   }
   // For tests: the auto-pick functions without the DOM.
-  TehnikaGeneratorCard.autopick = { SLOTS, words, scoreEntity, candidates, findInverters, guessMaster, planMatches };
+  TehnikaGeneratorCard.autopick = { SLOTS, words, scoreEntity, candidates, findInverters, guessMaster, guessSystem, planMatches };
 
   if (!customElements.get("tehnika-generator-card")) customElements.define("tehnika-generator-card", TehnikaGeneratorCard);
   window.customCards = window.customCards || [];

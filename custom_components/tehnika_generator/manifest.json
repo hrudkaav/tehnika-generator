@@ -1,7 +1,7 @@
 {
   "domain": "tehnika_generator",
   "name": "ТЕХНіКА Генератор",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "codeowners": ["@hrudkaav"],
   "config_flow": true,
   "documentation": "https://github.com/hrudkaav/tehnika-generator",
