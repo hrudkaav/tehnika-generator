@@ -302,5 +302,26 @@ class AdapterTests(unittest.TestCase):
         asyncio.run(go())
 
 
+    def test_manual_registers(self):
+        hass = Inverter()
+        c = adapter.Controller(hass)
+
+        async def go():
+            await c.load()
+            # Nothing is known by default: the tile shows «регістр не знайдено» and writes nothing.
+            self.assertEqual(c.attributes()["config"]["manual_registers"], {"peak_shaving": None, "limit": None})
+            await c.act("configure", {"manual_registers": {"peak_shaving": {"address": 300, "on_value": 1, "off_value": 0},
+                                                            "limit": {"address": 301, "unit_w": 10}}})
+            self.assertEqual(c.attributes()["config"]["manual_registers"],
+                             {"peak_shaving": {"address": 300, "on_value": 1, "off_value": 0},
+                              "limit": {"address": 301, "unit_w": 10.0}})
+            with self.assertRaises(adapter.ControlError):
+                await c.act("configure", {"manual_registers": {"peak_shaving": {"address": 300, "on_value": 1, "off_value": 1}}})
+            with self.assertRaises(adapter.ControlError):
+                await c.act("configure", {"manual_registers": {"limit": {"address": 301, "unit_w": 0}}})
+            await c.act("configure", {"manual_registers": {"peak_shaving": {"address": ""}, "limit": {}}})
+            self.assertEqual(c.attributes()["config"]["manual_registers"], {"peak_shaving": None, "limit": None})
+        asyncio.run(go())
+
 if __name__ == "__main__":
     unittest.main()

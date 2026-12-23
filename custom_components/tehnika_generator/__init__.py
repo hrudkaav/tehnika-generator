@@ -83,6 +83,43 @@ def _force_button(data) -> dict | None:
     return out
 
 
+def _manual_registers(data) -> dict:
+    """Registers of the manual mode in the tile (Peak Shaving switch and its limit).
+
+    Empty until the owner enters an address he has checked; the card never writes a register that is not here.
+    """
+    out = {"peak_shaving": None, "limit": None}
+    if not isinstance(data, dict):
+        return out
+    peak = data.get("peak_shaving")
+    if isinstance(peak, dict) and str(peak.get("address", "")).strip() != "":
+        item = {}
+        for key in ("address", "on_value", "off_value"):
+            try:
+                value = int(peak.get(key))
+            except (TypeError, ValueError):
+                raise ControlError("Peak Shaving: регістр і значення мають бути цілими числами") from None
+            if not 0 <= value <= 65535:
+                raise ControlError("Peak Shaving: регістр і значення мають бути від 0 до 65535")
+            item[key] = value
+        if item["on_value"] == item["off_value"]:
+            raise ControlError("Peak Shaving: значення «увімкнено» і «вимкнено» мають відрізнятися")
+        out["peak_shaving"] = item
+    limit = data.get("limit")
+    if isinstance(limit, dict) and str(limit.get("address", "")).strip() != "":
+        try:
+            address = int(limit.get("address"))
+            unit_w = float(limit.get("unit_w", 1))
+        except (TypeError, ValueError):
+            raise ControlError("Ліміт: регістр і множник мають бути числами") from None
+        if not 0 <= address <= 65535:
+            raise ControlError("Ліміт: регістр має бути від 0 до 65535")
+        if not 0 < unit_w <= 1000:
+            raise ControlError("Ліміт: множник (Вт на одиницю регістра) — від 0 до 1000")
+        out["limit"] = {"address": address, "unit_w": unit_w}
+    return out
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     controller = Controller(hass)
     await controller.load()
@@ -154,6 +191,7 @@ def _register_services(hass: HomeAssistant) -> None:
         vol.Optional("parallel_factor"): vol.All(vol.Coerce(int), vol.Range(min=1, max=16)),
         vol.Optional("devices"): list,
         vol.Optional("force_button"): dict,
+        vol.Optional("manual_registers"): dict,
     }, extra=vol.PREVENT_EXTRA))
 
 
@@ -167,6 +205,7 @@ class Controller:
         self.latest: Observation | None = None
         # Simulation is on until the owner switches it off in the card.
         self.conf = {"simulation": True, "parallel_factor": 1, "devices": None, "force_button": None,
+                     "manual_registers": _manual_registers(None),
                      "entities": {**{k: "" for k in SINGLE}, **{k: [] for k in MULTI}},
                      "settings": asdict(Settings())}
         self.engine = Engine(Settings())
@@ -184,6 +223,10 @@ class Controller:
             self.conf["force_button"] = _force_button(conf.get("force_button"))
         except ControlError:
             self.conf["force_button"] = None
+        try:
+            self.conf["manual_registers"] = _manual_registers(conf.get("manual_registers"))
+        except ControlError:
+            self.conf["manual_registers"] = _manual_registers(None)
         self.conf["entities"].update({k: v for k, v in (conf.get("entities") or {}).items()
                                       if k in SINGLE + MULTI})
         self.conf["settings"].update(conf.get("settings") or {})
@@ -226,6 +269,9 @@ class Controller:
         if "force_button" in data:
             # GenForce button in the tile: one holding register of the inverter, written through Solarman.
             conf["force_button"] = _force_button(data["force_button"])
+        if "manual_registers" in data:
+            # Manual mode: Peak Shaving and limit registers of the Master; empty means «регістр не знайдено».
+            conf["manual_registers"] = _manual_registers(data["manual_registers"])
         if "devices" in data:
             # Inverters of the generator system, chosen in the card; only used to prefill the card.
             conf["devices"] = list(dict.fromkeys(str(d) for d in (data["devices"] or []) if d))[:16]
@@ -464,6 +510,7 @@ class Controller:
             "journal": s.journal[-JOURNAL_ATTR:],
             "config": {"entities": self.conf["entities"], "settings": asdict(cfg),
                        "parallel_factor": factor, "devices": self.conf["devices"],
-                       "force_button": self.conf["force_button"]},
+                       "force_button": self.conf["force_button"],
+                       "manual_registers": self.conf["manual_registers"]},
             "server_at": time.time(),
         }

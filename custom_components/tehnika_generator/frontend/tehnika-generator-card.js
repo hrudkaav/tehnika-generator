@@ -4,7 +4,7 @@
  * License: CC BY-NC-SA 4.0 · канал «ТЕХНіКА» · https://www.youtube.com/@TEXHiKA2024
  */
 (() => {
-  const VERSION = "0.2.4";
+  const VERSION = "0.2.5";
   const DOMAIN = "tehnika_generator";
   const DEFAULT_ENTITY = "sensor.tehnika_generator";
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -24,6 +24,18 @@
   const ACTIVE = new Set(["starting", "connecting", "ramping", "running", "unloading", "disconnecting", "settling", "restore_wait", "restoring"]);
   const STOPPING = new Set(["unloading", "disconnecting", "settling", "restore_wait", "restoring"]);
   const ARM_MS = 6000;
+  // After a write the inverter needs a few seconds: check at ≈3, 6 and 10 s; an error only if the last check differs.
+  const TIMING = { verify:[3000, 3000, 4000], manualArm:4000, poll:15000 };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function verifyWrite(read, want) {
+    let got = "";
+    for (const ms of TIMING.verify) {
+      await sleep(ms);
+      try { got = await read(); } catch { got = ""; }
+      if (got === want) return true;
+    }
+    return false;
+  }
   const BUSY_PHASES = new Set(["scheduled", ...ACTIVE]);
 
   // ---------- entity slots and how auto-pick recognises each one
@@ -258,12 +270,16 @@
   }
 
   const CSS = `
-    :host { --g-bg:#ffffff; --g-face:#f9fbf3; --g-tile:#ffffff; --g-edge:#c3ccb0; --g-ink:#27311c; --g-muted:#566049;
-      --g-accent:#2f7d1f; --g-accent-ink:#ffffff; --g-accent-soft:#e6f4dd; --g-plan:#2f6aa8; --g-plan-soft:#dde8f5;
-      --g-warn:#e0a526; --g-warn-ink:#8a5800; --g-warn-soft:#fff4dc; --g-err:#b3261e; --g-err-soft:#f8dedb; --g-idle-soft:#eceee6; display:block; }
-    :host([dark]) { --g-bg:#1c2117; --g-face:#232a1c; --g-tile:#272e20; --g-edge:#4c5a3a; --g-ink:#e6ecd6; --g-muted:#a3ad93;
-      --g-accent:#7ed26a; --g-accent-ink:#13200d; --g-accent-soft:#2b3d22; --g-plan:#7fb8ef; --g-plan-soft:#213244;
-      --g-warn:#f2b632; --g-warn-ink:#f2c45a; --g-warn-soft:#3a3018; --g-err:#ff7b6e; --g-err-soft:#3d2220; --g-idle-soft:#30382a; }
+    :host { --g-bg:var(--ha-card-background, var(--card-background-color, #ffffff)); --g-tile:var(--card-background-color, #ffffff);
+      --g-face:var(--secondary-background-color, #f2f3ef); --g-edge:var(--divider-color, #c9ccc2);
+      --g-ink:var(--primary-text-color, #212121); --g-muted:var(--secondary-text-color, #5f6368);
+      --g-off:var(--disabled-text-color, #9e9e9e); --g-red:var(--error-color, #db4437); --g-red-ink:var(--text-primary-color, #ffffff);
+      --g-accent:#2f7d1f; --g-accent-ink:#ffffff; --g-plan:var(--info-color, #2f6aa8);
+      --g-warn:var(--warning-color, #e0a526); --g-warn-ink:#8a5800; --g-ok:var(--success-color, #2f7d1f); --g-err:var(--error-color, #b3261e);
+      --g-accent-soft:color-mix(in srgb, var(--g-accent) 14%, transparent); --g-plan-soft:color-mix(in srgb, var(--g-plan) 15%, transparent);
+      --g-warn-soft:color-mix(in srgb, var(--g-warn) 16%, transparent); --g-err-soft:color-mix(in srgb, var(--g-err) 13%, transparent);
+      --g-idle-soft:color-mix(in srgb, var(--g-ink) 8%, transparent); display:block; }
+    :host([dark]) { --g-accent:#7ed26a; --g-accent-ink:#13200d; --g-warn-ink:#f2c45a; }
     ha-card { background:var(--g-bg); color:var(--g-ink); border-radius:var(--ha-card-border-radius, 12px); overflow:hidden;
       font-family:Roboto, "Noto Sans", system-ui, sans-serif; }
     .wrap { padding:12px; display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; }
@@ -391,7 +407,65 @@
     .pick.best i { font-style:normal; flex:none; background:var(--g-accent); color:var(--g-accent-ink); border-radius:9px; padding:8px 12px; font-size:13px; font-weight:800; }
     .pick[aria-current="true"] { border-color:var(--g-plan); }
     .foot { display:flex; justify-content:space-between; font-size:11px; color:var(--g-muted); }
-    @media (prefers-reduced-motion: reduce) { .bar i, .switch::after { transition:none; } }
+    /* top bar: title, Авто/Ручний, settings */
+    .topbar { display:flex; align-items:center; gap:8px; }
+    .topbar .ttl { flex:1; min-width:0; font-size:16px; font-weight:600; display:flex; align-items:center; gap:6px; overflow:hidden; white-space:nowrap; }
+    .modes { display:flex; background:var(--g-face); border-radius:16px; padding:3px; flex:none; }
+    .modes button { border:0; background:transparent; border-radius:13px; padding:0 12px; min-height:30px; font-size:12.5px; color:var(--g-muted); cursor:pointer; }
+    .modes button[aria-pressed="true"] { background:var(--g-bg); color:var(--g-ink); font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.15); }
+    .icon-btn.sm { width:36px; height:36px; border:0; background:transparent; color:var(--g-muted); --mdc-icon-size:22px; }
+    .head .line.big { font-size:14px; margin:0; }
+    .head .name .badge { display:inline-block; margin-bottom:3px; }
+    /* manual mode */
+    .gen { display:flex; align-items:center; gap:16px; padding:2px 2px 4px; }
+    .gen svg.ring { width:124px; height:113px; flex:none; }
+    .gen .body { fill:var(--g-red); } .gen.off .body { fill:var(--g-off); }
+    .gen .arc { transition:opacity .4s; } .gen.off .arc { opacity:0; }
+    .gen .bd { animation:tg-shake .12s linear infinite; }
+    .gen .sm circle { transform-box:fill-box; transform-origin:center; opacity:0; animation:tg-puff 2.4s ease-out infinite; }
+    .gen .sm circle:nth-child(2) { animation-delay:.8s; } .gen .sm circle:nth-child(3) { animation-delay:1.6s; }
+    .gen.off .bd, .gen.off .sm circle { animation:none; }
+    @keyframes tg-shake { 0%,100% { transform:translate(0,0); } 25% { transform:translate(-.7px,.5px); } 50% { transform:translate(.7px,-.5px); } 75% { transform:translate(-.4px,-.5px); } }
+    @keyframes tg-puff { 0% { transform:translate(0,0) scale(.4); opacity:0; } 15% { opacity:.55; } 100% { transform:translate(9px,-17px) scale(1.7); opacity:0; } }
+    .gen-info { flex:1; min-width:0; }
+    .pw { white-space:nowrap; font-variant-numeric:tabular-nums; } .pw b { font-size:36px; font-weight:500; line-height:1; letter-spacing:-1px; }
+    .pw small { font-size:15px; color:var(--g-muted); }
+    .gst { font-size:13px; color:var(--g-muted); margin:4px 0 8px; } .gst[data-on="true"] { color:var(--g-ok); font-weight:600; }
+    .legend { display:grid; grid-template-columns:auto 1fr auto; gap:3px 8px; align-items:center; font-size:13px; font-variant-numeric:tabular-nums; }
+    .legend i { width:8px; height:8px; border-radius:50%; background:var(--g-red); } .legend i.s { background:var(--g-off); }
+    .legend .s, .legend span.s { color:var(--g-muted); }
+    .mrow { display:grid; grid-template-columns:minmax(0, 1fr) 92px 64px; align-items:center; column-gap:8px; }
+    .solo .mrow { grid-template-columns:minmax(0, 1fr) 92px; }
+    .mrow .c { text-align:center; } .mrow .wide { grid-column:2 / -1; text-align:center; font-size:12.5px; color:var(--g-muted); }
+    .mhead { padding:0 12px; font-size:12px; } .mhead .m { color:var(--g-red); font-weight:600; } .mhead .s { color:var(--g-muted); }
+    .mlab { font-size:15px; } .mlab small { display:block; font-size:11.5px; color:var(--g-muted); }
+    .sw { width:64px; height:34px; border:0; padding:0; border-radius:17px; background:var(--g-edge); display:block; margin:0 auto; position:relative; transition:background .2s; }
+    button.sw { cursor:pointer; } button.sw:disabled { cursor:not-allowed; opacity:.5; }
+    .sw i { position:absolute; top:3px; left:3px; width:28px; height:28px; border-radius:50%; background:#fff; color:var(--g-off);
+      display:flex; align-items:center; justify-content:center; transition:transform .2s; --mdc-icon-size:18px; }
+    .sw.on i { transform:translateX(30px); }
+    .sw.m.on { background:var(--g-red); } .sw.m.on i { color:var(--g-red); }
+    .sw.s.on { background:var(--g-off); } .sw.s i { color:var(--g-off); }
+    .sw.q { background:transparent; border:1.5px dashed var(--g-edge); } .sw.q i { background:transparent; }
+    .gfrow { width:100%; border:1.5px solid var(--g-edge); border-radius:18px; padding:12px 11px; text-align:left; background:var(--g-face); cursor:pointer; transition:background .25s; }
+    .gfrow[aria-checked="true"] { background:color-mix(in srgb, var(--g-red) 14%, var(--g-bg)); border-color:var(--g-red); }
+    .gfrow.ask { box-shadow:0 0 0 3px color-mix(in srgb, var(--g-red) 35%, transparent); }
+    .gfrow:disabled { cursor:not-allowed; } .gfrow:disabled .sw { opacity:.5; }
+    .gfrow .mlab b { font-size:18px; font-weight:600; display:block; } .gfrow .mlab small { font-size:12px; }
+    .gfrow.ask .mlab small { color:var(--g-red); font-weight:600; }
+    .mline { padding:2px 12px; min-height:44px; } .msep { height:1px; background:var(--g-edge); margin:0 12px; }
+    .step { display:flex; align-items:center; justify-content:space-between; }
+    .step b { font-size:20px; font-weight:500; font-variant-numeric:tabular-nums; } .step b.chg { color:var(--g-warn-ink); }
+    .st { width:30px; height:30px; padding:0; border:0; border-radius:50%; background:var(--g-face); display:inline-flex; align-items:center; justify-content:center; cursor:pointer; --mdc-icon-size:18px; }
+    .st:disabled { opacity:.45; cursor:not-allowed; }
+    .sval { font-size:20px; color:var(--g-muted); font-variant-numeric:tabular-nums; display:inline-flex; align-items:center; gap:2px; justify-content:center; --mdc-icon-size:15px; }
+    .fm { text-align:center; font-size:12px; color:var(--g-muted); min-height:16px; }
+    .fb { display:grid; grid-template-columns:2fr 3fr; gap:8px; }
+    .ab { height:46px; border:0; border-radius:16px; padding:0 8px; font-size:15px; font-weight:600; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer; white-space:nowrap; --mdc-icon-size:19px; }
+    .ab.cn { background:var(--g-face); color:var(--g-ink); } .ab.sv { background:var(--g-red); color:var(--g-red-ink); }
+    .ab:disabled { opacity:.5; cursor:not-allowed; }
+    @media (prefers-reduced-motion: reduce) { .bar i, .switch::after, .sw, .sw i, .gfrow, .gen .arc { transition:none; }
+      .gen .bd, .gen .sm circle { animation:none; } }
   `;
 
   const GEN_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="16" height="11" rx="2"/><path d="M6 17v2M16 17v2M8 3.5h6V6H8z"/><circle cx="8" cy="11.5" r="2"/><path d="M12 10h5M12 13h4M21 10v4"/></svg>`;
@@ -418,6 +492,13 @@
       this.toast = null;
       this.offset = 0;
       this.gf = { value:null, error:"", at:0, reading:false, key:"" };
+      this.uiMode = "auto";      // auto · manual (remembered on this device)
+      this.rv = {};              // register values read for the manual mode: "device:address" → { value, error, at }
+      this.mAt = 0;              // when the manual registers were last read
+      this.mReading = false;
+      this.mdraft = null;        // unsaved Peak Shaving / limit changes: { peak, limit }
+      this.mBusy = false;        // a write of the manual mode is running
+      this.mNote = "";
       this.shadowRoot.addEventListener("click", (e) => this.onClick(e));
       this.shadowRoot.addEventListener("input", (e) => this.onInput(e));
       this.shadowRoot.addEventListener("change", (e) => this.onChange(e));
@@ -426,7 +507,15 @@
 
     setConfig(config) {
       this.config = { entity:DEFAULT_ENTITY, ...(config || {}) };
+      try { this.uiMode = globalThis.localStorage?.getItem(`tehnika-generator:mode:${this.config.entity}`) === "manual" ? "manual" : "auto"; } catch { this.uiMode = "auto"; }
       this.render();
+    }
+    setUiMode(mode) {
+      this.uiMode = mode === "manual" ? "manual" : "auto";
+      this.armed = ""; this.more = false;
+      try { globalThis.localStorage?.setItem(`tehnika-generator:mode:${this.config.entity}`, this.uiMode); } catch { /* private mode */ }
+      this.render();
+      if (this.uiMode === "manual") { this.mAt = 0; this.mRead(); }
     }
 
     static getStubConfig() { return { entity:DEFAULT_ENTITY }; }
@@ -483,8 +572,10 @@
       if (el && this.view === "main") el.textContent = this.lineText();
       if (this.armed && Date.now() > this.armedUntil) { this.armed = ""; if (this.view === "main") this.render(); }
       if (this.toast?.ok && this.view === "main" && Date.now() - (this.toast.at || 0) > 5000) { this.toast = null; this.render(); }
-      if (this.gfCfg() && this.view === "main" && !this.gf.reading && Date.now() - this.gf.at > 15000
-        && (typeof document === "undefined" || document.visibilityState !== "hidden")) this.gfRead();
+      const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
+      if (this.uiMode === "manual") {
+        if (this.view === "main" && visible && !this.mReading && !this.mBusy && Date.now() - this.mAt > TIMING.poll) this.mRead();
+      } else if (this.gfCfg() && this.view === "main" && !this.gf.reading && Date.now() - this.gf.at > TIMING.poll && visible) this.gfRead();
     }
 
     // ---------- actions
@@ -499,7 +590,7 @@
         return false;
       }
     }
-    arm(id) { this.armed = id; this.armedUntil = Date.now() + ARM_MS; this.render(); }
+    arm(id, ms = ARM_MS) { this.armed = id; this.armedUntil = Date.now() + ms; this.render(); }
 
     async onClick(e) {
       const b = e.target.closest("[data-act]");
@@ -511,6 +602,18 @@
       if (act === "journal") { this.details = true; this.journalOpen = true; return this.render(); }
       if (act === "disarm") { this.armed = ""; return this.render(); }
       if (act === "gf") return this.gfToggle();
+      if (act === "ui-mode") return this.setUiMode(b.dataset.m);
+      if (act === "mgf") return this.gfToggle("mgf", TIMING.manualArm);
+      if (act === "m-read") { this.mAt = 0; return this.mRead(); }
+      if (act === "m-peak") { const d = this.mDraft(); d.peak = !this.mPeakShown(); return this.render(); }
+      if (act === "m-lim") {
+        const d = this.mDraft(), now = this.mLimitShown();
+        if (now == null) return;
+        d.limit = Math.min(100, Math.max(0, Math.round(now) + Number(b.dataset.d)));
+        return this.render();
+      }
+      if (act === "m-cancel") { this.mdraft = null; this.mNote = ""; return this.render(); }
+      if (act === "m-save") return this.mSave();
       if (act === "gf-read") { this.gf.at = 0; return this.gfRead(); }
       if (act === "more") { this.more = !this.more; this.armed = ""; return this.render(); }
       if (act === "mode") { this.mode = b.dataset.mode; this.armed = ""; return this.render(); }
@@ -567,6 +670,11 @@
         this.ensureDraft().forceButton[t.dataset.fb] = t.value;
         return;
       }
+      if (t.dataset.mr) {
+        const [group, key] = t.dataset.mr.split(".");
+        this.ensureDraft().manualRegs[group][key] = t.value;
+        return;
+      }
       if (t.dataset.num) {
         const d = this.ensureDraft();
         if (t.dataset.num === "parallel_factor") d.parallel_factor = t.value;
@@ -595,6 +703,9 @@
       this.gf.reading = true;
       try { this.gf = { value:await readRegister(this._hass, cfg), error:"", at:Date.now(), reading:false, key }; }
       catch (err) { this.gf = { value:null, error:err?.message || String(err), at:Date.now(), reading:false, key }; }
+      this.rv[key] = { value:this.gf.value, error:this.gf.error, at:this.gf.at };
+      // A red «after the write» message goes away by itself once the register shows what was written.
+      if (this.toast?.gfWant && this.toast.gfKey === key && regStateOf(cfg, this.gf.value) === this.toast.gfWant) this.toast = null;
       if (this.view === "main") this.render();
       return this.gf.value;
     }
@@ -603,26 +714,28 @@
       if (!cfg || this.gf.key !== `${cfg.device}:${cfg.address}`) return "";
       return this.gf.error ? "error" : regStateOf(cfg, this.gf.value);
     }
-    async gfToggle() {
+    async gfToggle(armId = "", ms = ARM_MS) {
       const cfg = this.gfCfg(), current = this.gfState();
       if (!cfg || (current !== "on" && current !== "off")) return this.render();
-      const want = current === "on" ? "off" : "on", id = `gf-${want}`;
-      if (this.armed !== id) return this.arm(id);
+      const want = current === "on" ? "off" : "on", id = armId || `gf-${want}`;
+      if (this.armed !== id) return this.arm(id, ms);
       this.armed = "";
-      if (BUSY_PHASES.has(this.st?.state)) return this.render();
+      if (BUSY_PHASES.has(this.st?.state) || this.mBusy) return this.render();
+      const key = `${cfg.device}:${cfg.address}`;
+      this.mBusy = true;
       try {
         this.gf.at = 0;
         const fresh = regStateOf(cfg, await this.gfRead());
         if (fresh !== current) throw new Error(fresh === "unknown" ? `у регістрі ${cfg.address} невідоме значення ${this.gf.value}; нічого не змінено` : "стан змінився, перевірте ще раз; нічого не змінено");
         await writeRegister(this._hass, cfg, want === "on" ? cfg.on_value : cfg.off_value);
-        this.toast = { text:"GenForce: команду надіслано, перевіряю…", ok:true, at:Date.now() };
+        this.toast = { text:"GenForce: команду надіслано, перевіряю…", ok:true, at:Date.now() + 60000 };
         this.render();
-        await new Promise((r) => setTimeout(r, 3000));
-        this.gf.at = 0;
-        const after = regStateOf(cfg, await this.gfRead());
-        this.toast = after === want ? { text:`GenForce ${want === "on" ? "увімкнено" : "вимкнено"}.`, ok:true, at:Date.now() }
-          : { text:`GenForce: після запису регістр показує ${this.gf.value ?? "—"}; перевірте інвертор.`, ok:false };
+        const ok = await verifyWrite(async () => { this.gf.at = 0; await this.gfRead(); return this.gfState(); }, want);
+        this.toast = ok ? { text:`GenForce ${want === "on" ? "увімкнено" : "вимкнено"}.`, ok:true, at:Date.now() }
+          : { text:`GenForce: після запису регістр показує ${this.gf.value ?? "—"}; перевірте інвертор.`, ok:false, gfWant:want, gfKey:key };
       } catch (err) { this.toast = { text:`GenForce: не вдалося — ${err?.message || err}`, ok:false }; }
+      this.mBusy = false;
+      if (this.uiMode === "manual") { this.mAt = 0; this.mRead(); }
       this.render();
     }
     gfHtml() {
@@ -668,6 +781,10 @@
           pruneNote:"",
           forceButton:c.force_button ? { ...REG_DEFAULTS, ...c.force_button }
             : { ...REG_DEFAULTS, device:solarmanDevices(this._hass).some((x) => x.id === master) ? master : "" },
+          manualRegs:{
+            peak_shaving:{ address:"", on_value:"", off_value:"", ...(c.manual_registers?.peak_shaving || {}) },
+            limit:{ address:"", unit_w:"1", ...(c.manual_registers?.limit || {}) },
+          },
         };
         this.prune();
         this.replan();
@@ -754,6 +871,11 @@
       if (d.found.length) payload.devices = d.devices;
       const fb = d.forceButton;
       payload.force_button = fb.device ? { device:fb.device, address:Number(fb.address), on_value:Number(fb.on_value), off_value:Number(fb.off_value) } : {};
+      const mr = d.manualRegs, filled = (v) => String(v ?? "").trim() !== "";
+      payload.manual_registers = {
+        peak_shaving:filled(mr.peak_shaving.address) ? { address:mr.peak_shaving.address, on_value:mr.peak_shaving.on_value, off_value:mr.peak_shaving.off_value } : {},
+        limit:filled(mr.limit.address) ? { address:mr.limit.address, unit_w:String(mr.limit.unit_w).replace(",", ".") } : {},
+      };
       const ok = await this.call("configure", payload);
       if (ok) { this.draft = null; this.view = "main"; this.toast = { text:"Збережено на сервері.", ok:true, at:Date.now() }; this.render(); }
     }
@@ -786,13 +908,22 @@
     }
 
     mainHtml() {
+      const manual = this.uiMode === "manual";
+      const title = esc(this.config.title || "Генератор");
+      const top = `<div class="topbar"><span class="ttl">${title}</span>
+        <div class="modes" role="group" aria-label="Режим плитки"><button data-act="ui-mode" data-m="auto" aria-pressed="${!manual}">Авто</button>
+          <button data-act="ui-mode" data-m="manual" aria-pressed="${manual}">Ручний</button></div>
+        <button class="icon-btn sm" data-act="gear" aria-label="Налаштування"><ha-icon icon="mdi:cog-outline"></ha-icon></button></div>`;
+      return top + (manual ? this.manualHtml() : this.autoHtml());
+    }
+
+    autoHtml() {
       const a = this.a, phase = this.st.state, tone = TONE[phase] || "idle";
       const sim = a.simulation !== false;
       const missing = (a.missing || []).length;
       const icon = phase === "scheduled" ? CLOCK_ICON : phase === "error" ? WARN_ICON : GEN_ICON;
-      const title = esc(this.config.title || "Генератор");
       if (missing && !sim) {
-        return `<div class="setup"><div class="ico">${GEN_ICON}</div><div><b>${title}</b><span>Ще не налаштовано: прив’яжіть сутності</span></div>
+        return `<div class="setup"><div class="ico">${GEN_ICON}</div><div><b>Плавний сценарій</b><span>Ще не налаштовано: прив’яжіть сутності</span></div>
           <button class="b main" data-act="gear">Налаштувати</button></div>${this.gfHtml()}`;
       }
       const factor = a.config?.parallel_factor || 1;
@@ -801,9 +932,9 @@
       const value = ACTIVE.has(phase) && a.power_w != null
         ? `<div class="val"><b>${kw1(a.power_w)}</b><small> / ${kw1(a.total_limit_w)} кВт</small></div>` : "";
       const head = `<div class="head"><div class="ico" data-tone="${tone}">${icon}</div>
-        <button class="name" data-act="details" aria-expanded="${this.details}"><b>${title}${sim ? `<span class="badge">ІМІТАЦІЯ</span>` : ""}</b>
-          <span class="line" data-tone="${tone}" data-line>${esc(this.lineText())}</span></button>
-        ${value}<button class="icon-btn" data-act="gear" aria-label="Налаштування">${GEAR}</button></div>`;
+        <button class="name" data-act="details" aria-expanded="${this.details}">
+          ${sim ? `<span class="badge">ІМІТАЦІЯ</span>` : ""}<span class="line big" data-tone="${tone}" data-line>${esc(this.lineText())}</span></button>
+        ${value}</div>`;
       const bar = (phase === "ramping" || phase === "unloading") && target
         ? `<div class="bar" data-tone="${tone}" aria-hidden="true"><i style="width:${(pct * 100).toFixed(0)}%"></i></div>` : "";
       const armedRow = (label) => `<div class="btns"><button class="b main s3 armed" data-act="${this.armed}">${label}</button><button class="b" data-act="disarm">Ні</button></div>`;
@@ -831,6 +962,228 @@
           <button class="b" data-act="details" aria-expanded="${this.details}">${this.details ? "Сховати" : "Подробиці"}</button></div>`;
       }
       return `${head}${bar}${btns}${this.gfHtml()}${this.details ? this.detailsHtml() : ""}`;
+    }
+
+    // ---------- manual mode: Master is controlled, Slave is only read (it follows the Master by itself)
+    mRegs() { return this.a.config?.manual_registers || {}; }
+    mSlaves() {
+      const master = this.gfCfg()?.device;
+      return (this.a.config?.devices || []).filter((d) => d && d !== master);
+    }
+    async mRead() {
+      const cfg = this.gfCfg();
+      if (!this._hass || this.mReading) return;
+      this.mReading = true;
+      this.mAt = Date.now();
+      try {
+        if (cfg) {
+          await this.gfRead();
+          const regs = this.mRegs(), master = cfg.device, jobs = [];
+          for (const slave of this.mSlaves()) jobs.push([slave, cfg.address]);
+          for (const r of [regs.peak_shaving, regs.limit]) {
+            if (!r) continue;
+            jobs.push([master, r.address]);
+            for (const slave of this.mSlaves()) jobs.push([slave, r.address]);
+          }
+          // One by one: the data logger answers one request at a time.
+          for (const [device, address] of jobs) {
+            const key = `${device}:${address}`;
+            try { this.rv[key] = { value:await readRegister(this._hass, { device, address }), error:"", at:Date.now() }; }
+            catch (err) { this.rv[key] = { value:null, error:err?.message || String(err), at:Date.now() }; }
+          }
+        }
+      } finally { this.mReading = false; this.mAt = Date.now(); }
+      if (this.view === "main") this.render();
+    }
+    rvOf(device, address) { return this.rv[`${device}:${address}`]; }
+    // Slave value of a register: one value when every Slave shows the same, or the reason it is not known.
+    mSlaveValue(address) {
+      const slaves = this.mSlaves();
+      if (!slaves.length) return { none:true };
+      const reads = slaves.map((d) => this.rvOf(d, address));
+      if (reads.some((r) => !r)) return { reading:true };
+      if (reads.some((r) => r.error)) return { error:reads.find((r) => r.error).error };
+      const values = [...new Set(reads.map((r) => r.value))];
+      return values.length === 1 ? { value:values[0] } : { mixed:true };
+    }
+    mPeakActual() {
+      const r = this.mRegs().peak_shaving, cfg = this.gfCfg();
+      if (!r || !cfg) return "";
+      const v = this.rvOf(cfg.device, r.address);
+      return v && !v.error ? regStateOf(r, v.value) : "";
+    }
+    mPeakShown() { return this.mdraft?.peak ?? (this.mPeakActual() === "on"); }
+    mLimitActual() {
+      const r = this.mRegs().limit, cfg = this.gfCfg();
+      if (!r || !cfg) return null;
+      const v = this.rvOf(cfg.device, r.address);
+      return v && !v.error && v.value != null ? (v.value * r.unit_w) / 1000 : null;
+    }
+    mLimitShown() { return this.mdraft?.limit ?? this.mLimitActual(); }
+    mDraft() { if (!this.mdraft) this.mdraft = { peak:null, limit:null, base:{ peak:this.mPeakActual(), limit:this.mLimitActual() } }; return this.mdraft; }
+    mChanges() {
+      const d = this.mdraft;
+      if (!d) return { peak:false, limit:false };
+      const peak = d.peak != null && (d.peak ? "on" : "off") !== this.mPeakActual();
+      const actual = this.mLimitActual();
+      const limit = d.limit != null && actual != null && Math.abs(d.limit - actual) > 1e-6;
+      return { peak, limit };
+    }
+    async mSave() {
+      const cfg = this.gfCfg(), regs = this.mRegs(), d = this.mdraft, ch = this.mChanges();
+      if (!cfg || !d || (!ch.peak && !ch.limit) || this.mBusy || BUSY_PHASES.has(this.st?.state)) return;
+      this.mBusy = true; this.toast = null; this.mNote = "Записую в Master…"; this.render();
+      const dev = cfg.device, readM = async (r) => readRegister(this._hass, { device:dev, address:r.address });
+      try {
+        // Read again right before writing: write only over the value the change was made from.
+        if (ch.peak) {
+          const now = regStateOf(regs.peak_shaving, await readM(regs.peak_shaving));
+          if (now !== d.base.peak) throw new Error(now === "unknown" ? `у регістрі Peak Shaving невідоме значення; нічого не записано` : "Peak Shaving змінився, перевірте ще раз; нічого не записано");
+        }
+        let raw = null;
+        if (ch.limit) {
+          const now = await readM(regs.limit);
+          if (d.base.limit == null || Math.abs((now * regs.limit.unit_w) / 1000 - d.base.limit) > 1e-6) throw new Error("ліміт змінився, перевірте ще раз; нічого не записано");
+          raw = Math.round((d.limit * 1000) / regs.limit.unit_w);
+          if (!Number.isFinite(raw) || raw < 0 || raw > 65535) throw new Error("ліміт поза межами регістра; нічого не записано");
+        }
+        const wantPeak = d.peak ? "on" : "off";
+        if (ch.peak) await writeRegister(this._hass, { device:dev, address:regs.peak_shaving.address }, wantPeak === "on" ? regs.peak_shaving.on_value : regs.peak_shaving.off_value);
+        if (ch.limit) await writeRegister(this._hass, { device:dev, address:regs.limit.address }, raw);
+        this.mNote = "Записано, перевіряю Master…"; this.render();
+        const ok = await verifyWrite(async () => {
+          this.mAt = 0; await this.mRead();
+          const peakOk = !ch.peak || this.mPeakActual() === wantPeak;
+          const limitOk = !ch.limit || this.rvOf(dev, regs.limit.address)?.value === raw;
+          return peakOk && limitOk ? "ok" : "";
+        }, "ok");
+        if (ok) { this.mdraft = null; this.mNote = ""; this.toast = { text:"Записано в Master.", ok:true, at:Date.now() }; }
+        else this.toast = { text:"Після запису Master показує інше значення; зміну не скасовано, перевірте інвертор.", ok:false };
+      } catch (err) { this.toast = { text:`Не записано: ${err?.message || err}`, ok:false }; }
+      this.mBusy = false; this.mNote = "";
+      this.render();
+    }
+    // Power of the generator from the bound sensors, split by inverter (works the same with the simulation on).
+    mPower() {
+      const ents = this.a.config?.entities || {}, master = this.gfCfg()?.device;
+      const watts = (id) => {
+        const st = this._hass.states[id], v = Number(st?.state);
+        if (!st || !Number.isFinite(v)) return null;
+        return String(st.attributes?.unit_of_measurement || "").toLowerCase() === "kw" ? v * 1000 : v;
+      };
+      let total = null, m = null, sl = null, split = Boolean(master);
+      for (const id of ents.power || []) {
+        const w = watts(id);
+        if (w == null) continue;
+        total = (total || 0) + w;
+        const dev = this._hass.entities?.[id]?.device_id;
+        if (!dev) split = false;
+        else if (dev === master) m = (m || 0) + w;
+        else sl = (sl || 0) + w;
+      }
+      const conn = (ents.connected || []).map((id) => this._hass.states[id]?.state);
+      const volt = (ents.voltage || []).map(watts).find((v) => v != null);
+      return { total, master:split ? m : null, slave:split ? sl : null, connected:conn.some((x) => x === "on" || x === "true"), voltage:volt ?? null };
+    }
+    ringSvg(p, running) {
+      const settings = this.a.config?.settings || {}, factor = this.a.config?.parallel_factor || 1;
+      const scale = Math.max(1000, (settings.max_target || DEFAULT_MAX_TARGET) * factor, p.total || 0);
+      const len = (w) => Math.max(0, Math.min(75, (75 * (w || 0)) / scale));
+      const split = p.master != null || p.slave != null;
+      const lm = split ? len(p.master) : len(p.total), ls = split ? Math.min(75 - lm, len(p.slave)) : 0;
+      const gap = lm > 0 && ls > 0 ? 3.5 : 0;
+      const arc = (color, l, off) => l > 0.3 ? `<circle class="arc" cx="68" cy="68" r="58" pathLength="100" stroke="${color}" stroke-dasharray="${l.toFixed(1)} 100" stroke-dashoffset="${(-off).toFixed(1)}"/>` : "";
+      return `<svg class="ring" viewBox="0 0 136 124" role="img" aria-label="Генератор ${running ? "працює" : "зупинений"}">
+        <g fill="none" stroke-width="9" stroke-linecap="round" transform="rotate(135 68 68)">
+          <circle cx="68" cy="68" r="58" pathLength="100" stroke="var(--g-edge)" stroke-dasharray="75 100"/>
+          ${arc("var(--g-off)", ls, lm + gap)}${arc("var(--g-red)", lm, 0)}</g>
+        <g transform="translate(31 28)"><g class="sm" fill="var(--g-off)"><circle cx="53" cy="17" r="4.5"/><circle cx="53" cy="17" r="4.5"/><circle cx="53" cy="17" r="4.5"/></g>
+          <g class="bd"><path d="M18 30V24a4 4 0 0 1 4-4h18a4 4 0 0 1 4 4v6" fill="none" stroke="var(--g-muted)" stroke-width="3.5"/>
+            <rect x="50" y="19" width="6" height="13" rx="2" fill="var(--g-muted)"/><rect class="body" x="8" y="29" width="58" height="29" rx="7"/>
+            <path d="M27 33 18 45h7l-3 9 11-13h-7z" fill="#fff"/><path d="M43 38h15M43 43.5h15M43 49h15" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+            <rect x="14" y="58" width="9" height="5" rx="2" fill="var(--g-muted)"/><rect x="51" y="58" width="9" height="5" rx="2" fill="var(--g-muted)"/></g></g></svg>`;
+    }
+    // Grey Slave indicator: on/off, a clock while it has not followed the Master yet, «?» when it cannot be read.
+    slaveSw(state, master, label) {
+      if (state === "none") return "";
+      if (state !== "on" && state !== "off") return `<span class="sw s q" role="img" aria-label="${esc(label)}: не прочитано"><i><ha-icon icon="mdi:help"></ha-icon></i></span>`;
+      const same = state === master;
+      return `<span class="sw s${state === "on" ? " on" : ""}" role="img" aria-label="${esc(label)} Slave ${state === "on" ? "увімкнено" : "вимкнено"}${same ? "" : ", ще не підхопив"}">
+        <i><ha-icon icon="${same ? "mdi:power" : "mdi:clock-outline"}"></ha-icon></i></span>`;
+    }
+    manualHtml() {
+      const cfg = this.gfCfg(), regs = this.mRegs(), slaves = this.mSlaves(), solo = !slaves.length;
+      const busy = BUSY_PHASES.has(this.st?.state), p = this.mPower();
+      const zero = this.a.config?.settings?.zero_power ?? 500;
+      const known = p.total != null;
+      const running = p.connected || (known && p.total > zero);
+      const status = !known && !p.connected ? "Немає даних про потужність" : running ? `Працює${p.voltage != null ? ` · ${Math.round(p.voltage)} В` : ""}` : "Зупинений";
+      const gen = `<div class="gen${running ? "" : " off"}">${this.ringSvg(p, running)}
+        <div class="gen-info"><div class="pw"><b>${kw1(p.total)}</b> <small>кВт</small></div>
+          <div class="gst" data-on="${running}">${esc(status)}</div>
+          <div class="legend"><i></i><span>Master</span><span>${kw1(p.master)}</span>
+            ${solo ? "" : `<i class="s"></i><span class="s">Slave</span><span class="s">${kw1(p.slave)}</span>`}</div></div></div>`;
+      if (!cfg) {
+        return `${gen}<div class="alert warn">Для ручного режиму виберіть інвертор Master: шестерня → «Кнопка GenForce».</div>`;
+      }
+      // GenForce: Master red switch, Slave grey; toggles at once after a second press.
+      const gm = this.gfState(), mOn = gm === "on", mKnown = gm === "on" || gm === "off";
+      const sv = this.mSlaveValue(cfg.address);
+      const gs = sv.none ? "none" : sv.value != null ? regStateOf(cfg, sv.value) : "";
+      const ask = this.armed === "mgf";
+      const gText = ask ? "Натисніть ще раз" : gm === "on" ? "Увімкнено" : gm === "off" ? "Вимкнено" : gm === "unknown" ? `Невідомо (${this.gf.value})` : gm === "error" ? "Не прочитано" : "Читаю…";
+      const gfRow = `<div class="mrow mhead"><span></span><span class="c m">Master</span>${solo ? "" : `<span class="c s">Slave</span>`}</div>
+        <button class="gfrow${ask ? " ask" : ""}" data-act="mgf" role="switch" aria-checked="${mOn}" aria-label="GenForce" ${busy || this.mBusy || !mKnown ? "disabled" : ""}>
+          <span class="mrow"><span class="mlab"><b>GenForce</b><small aria-live="polite">${esc(gText)}</small></span>
+            <span class="sw m${mOn ? " on" : ""}"><i><ha-icon icon="mdi:power"></ha-icon></i></span>${this.slaveSw(gs, gm, "GenForce")}</span></button>`;
+      const notes = [];
+      if (gm === "error") notes.push(`Master: не вдалося прочитати регістр ${cfg.address} — ${this.gf.error}`);
+      if (!solo && sv.error) notes.push(`Slave: не вдалося прочитати регістр ${cfg.address} — ${sv.error}`);
+      if (!solo && gs === "unknown") notes.push(`Slave: у регістрі ${cfg.address} значення ${sv.value} — стан невідомий`);
+      if (!solo && sv.mixed) notes.push("Slave: інвертори показують різні значення GenForce");
+      // Peak Shaving
+      const ch = this.mChanges(), lock = busy || this.mBusy;
+      let peakRow;
+      if (!regs.peak_shaving) peakRow = `<div class="mrow mline"><span class="mlab">Peak Shaving</span><span class="wide">регістр не знайдено</span></div>`;
+      else {
+        const actual = this.mPeakActual(), shown = this.mPeakShown(), ps = this.mSlaveValue(regs.peak_shaving.address);
+        const pss = ps.none ? "none" : ps.value != null ? regStateOf(regs.peak_shaving, ps.value) : "";
+        peakRow = `<div class="mrow mline"><span class="mlab">Peak Shaving${actual === "unknown" ? "<small>невідоме значення</small>" : ""}</span>
+          <button class="sw m${shown ? " on" : ""}" data-act="m-peak" role="switch" aria-checked="${shown}" aria-label="Peak Shaving, Master" ${lock || (actual !== "on" && actual !== "off") ? "disabled" : ""}><i><ha-icon icon="mdi:power"></ha-icon></i></button>
+          ${this.slaveSw(pss, actual, "Peak Shaving")}</div>`;
+      }
+      // Limit, kW, step 1
+      let limRow;
+      if (!regs.limit) limRow = `<div class="mrow mline"><span class="mlab">Ліміт, кВт</span><span class="wide">регістр не знайдено</span></div>`;
+      else {
+        const actual = this.mLimitActual(), shown = this.mLimitShown();
+        const ls = this.mSlaveValue(regs.limit.address);
+        const sk = ls.value != null ? (ls.value * regs.limit.unit_w) / 1000 : null;
+        const num = (v) => v == null ? "—" : String(Math.round(v * 10) / 10).replace(".", ",");
+        const slaveCell = solo ? "" : `<span class="sval">${ls.error ? "?" : ls.mixed ? "різні" : num(sk)}${sk != null && actual != null && Math.abs(sk - actual) > 1e-6 ? `<ha-icon icon="mdi:clock-outline" aria-label="ще не підхопив"></ha-icon>` : ""}</span>`;
+        limRow = `<div class="mrow mline"><span class="mlab">Ліміт, кВт</span>
+          <span class="step"><button class="st" data-act="m-lim" data-d="-1" aria-label="Менше" ${lock || shown == null || shown <= 0 ? "disabled" : ""}><ha-icon icon="mdi:minus"></ha-icon></button>
+            <b class="${ch.limit ? "chg" : ""}">${num(shown)}</b>
+            <button class="st" data-act="m-lim" data-d="1" aria-label="Більше" ${lock || shown == null || shown >= 100 ? "disabled" : ""}><ha-icon icon="mdi:plus"></ha-icon></button></span>
+          ${slaveCell}</div>`;
+      }
+      const changed = ch.peak || ch.limit;
+      let fm = "";
+      if (this.mNote) fm = this.mNote;
+      else if (changed) fm = ch.limit ? `Ліміт: зараз ${String(Math.round(this.mLimitActual() * 10) / 10).replace(".", ",")} кВт, буде ${this.mdraft.limit} кВт` : "Зміну ще не записано";
+      else if (!solo && (regs.peak_shaving || regs.limit)) {
+        const follow = [regs.peak_shaving && this.mSlaveValue(regs.peak_shaving.address).value === this.rvOf(cfg.device, regs.peak_shaving.address)?.value,
+          regs.limit && this.mSlaveValue(regs.limit.address).value === this.rvOf(cfg.device, regs.limit.address)?.value].filter((x) => x !== null && x !== undefined);
+        fm = follow.every(Boolean) ? "Slave повторює Master" : "Чекаю, поки Slave підхопить…";
+      }
+      const fb = changed ? `<div class="fb"><button class="ab cn" data-act="m-cancel" ${this.mBusy ? "disabled" : ""}><ha-icon icon="mdi:close"></ha-icon>Скасувати</button>
+        <button class="ab sv" data-act="m-save" ${lock ? "disabled" : ""}><ha-icon icon="mdi:check"></ha-icon>Записати</button></div>` : "";
+      if (busy) notes.push("Іде плавний сценарій — ручне керування заблоковано до його завершення.");
+      const reread = gm === "error" || gm === "unknown" || (!solo && (sv.error || gs === "unknown"))
+        ? `<div class="btns"><button class="b s4" data-act="m-read">Прочитати ще раз</button></div>` : "";
+      return `<div class="${solo ? "solo" : ""}" style="display:grid;gap:8px">${gen}${gfRow}${peakRow}<div class="msep"></div>${limRow}
+        ${fm ? `<div class="fm" aria-live="polite">${esc(fm)}</div>` : ""}${fb}
+        ${notes.map((n) => `<p class="note">${esc(n)}</p>`).join("")}${reread}</div>`;
     }
 
     moreHtml() {
@@ -946,6 +1299,17 @@
             <label class="num"><span>Вимк.</span><input inputmode="numeric" data-fb="off_value" value="${esc(d.forceButton.off_value)}"></label></div>
           <span class="why">Пише в holding-регістр через Solarman. Адреса й значення залежать від моделі інвертора — перевірте біля обладнання. Інше значення в регістрі кнопка показує як «невідомо» й нічого не пише.</span>
         </div>
+        <details${d.manualRegs.peak_shaving.address !== "" || d.manualRegs.limit.address !== "" ? " open" : ""}><summary>Ручний режим: регістри Peak Shaving і ліміту</summary>
+          <div class="slot" data-state="none">
+            <span class="why">Порожньо — плитка показує «регістр не знайдено» і нічого не пише. Вписуйте лише адреси, перевірені біля інвертора. Пише лише в Master (інвертор кнопки GenForce).</span>
+            <div class="nums" style="grid-template-columns:repeat(3, minmax(0, 1fr))">
+              <label class="num"><span>Peak Shaving: регістр</span><input inputmode="numeric" data-mr="peak_shaving.address" value="${esc(d.manualRegs.peak_shaving.address)}"></label>
+              <label class="num"><span>Увімк.</span><input inputmode="numeric" data-mr="peak_shaving.on_value" value="${esc(d.manualRegs.peak_shaving.on_value)}"></label>
+              <label class="num"><span>Вимк.</span><input inputmode="numeric" data-mr="peak_shaving.off_value" value="${esc(d.manualRegs.peak_shaving.off_value)}"></label></div>
+            <div class="nums">
+              <label class="num"><span>Ліміт: регістр</span><input inputmode="numeric" data-mr="limit.address" value="${esc(d.manualRegs.limit.address)}"></label>
+              <label class="num"><span>Вт на одиницю</span><input inputmode="decimal" data-mr="limit.unit_w" value="${esc(d.manualRegs.limit.unit_w)}"><small>1 — регістр у ватах, 10 — у десятках ватів</small></label></div>
+          </div></details>
         <h3>Числа</h3>
         <div class="nums">${NUMBERS.filter((n) => n.main).map(num).join("")}
           <label class="num"><span>Інверторів у паралелі</span><input inputmode="numeric" data-num="parallel_factor" value="${esc(d.parallel_factor)}"><small>для показу сумарної межі</small></label></div>
@@ -999,6 +1363,7 @@
   }
   // For tests: the auto-pick functions without the DOM.
   TehnikaGeneratorCard.autopick = { SLOTS, words, scoreEntity, candidates, findInverters, guessMaster, guessSystem, planMatches };
+  TehnikaGeneratorCard.timing = TIMING;
 
 
   // ---------- GenForce: one button, no algorithm
@@ -1073,6 +1438,8 @@
         const value = Number(raw);
         if (raw == null || !Number.isFinite(value)) throw new Error("інвертор не повернув значення");
         this.reg = { value, error:"", at:Date.now(), reading:false };
+        // The red «after the write» message goes away by itself once the register shows what was written.
+        if (this.toast?.want && this.regState(value) === this.toast.want) this.toast = null;
       } catch (err) {
         this.reg = { value:null, error:err?.message || String(err), at:Date.now(), reading:false };
       }
@@ -1103,10 +1470,8 @@
             { device:this.config.device, address:this.num("address"), values:[this.num(want === "on" ? "on_value" : "off_value")] });
           this.toast = { text:"Команду надіслано, перевіряю…", ok:true };
           this.render();
-          await new Promise((r) => setTimeout(r, 3000));
-          this.reg.at = 0;
-          const after = this.regState(await this.readRegister());
-          this.toast = after === want ? null : { text:`Після запису регістр показує ${this.reg.value ?? "—"}; перевірте інвертор.`, ok:false };
+          const ok = await verifyWrite(async () => { this.reg.at = 0; return this.regState(await this.readRegister()); }, want);
+          this.toast = ok ? null : { text:`Після запису регістр показує ${this.reg.value ?? "—"}; перевірте інвертор.`, ok:false, want };
         } else {
           const id = this.entityId();
           await this._hass.callService(id.split(".")[0], want === "on" ? "turn_on" : "turn_off", { entity_id:id });
