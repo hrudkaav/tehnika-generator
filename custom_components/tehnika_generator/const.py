@@ -1,5 +1,5 @@
 """Constants shared by the integration modules."""
 DOMAIN = "tehnika_generator"
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 CARD_FILE = "tehnika-generator-card.js"
 CARD_URL = f"/{DOMAIN}/{CARD_FILE}"

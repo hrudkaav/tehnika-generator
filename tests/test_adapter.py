@@ -283,6 +283,24 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(c2.conf["devices"], ["dev_a", "dev_b"])
         asyncio.run(go())
 
+    def test_force_button_settings(self):
+        hass = Inverter()
+        c = adapter.Controller(hass)
+
+        async def go():
+            await c.load()
+            self.assertIsNone(c.attributes()["config"]["force_button"])
+            await c.act("configure", {"force_button": {"device": "dev_a"}})
+            self.assertEqual(c.attributes()["config"]["force_button"],
+                             {"device": "dev_a", "address": 93, "on_value": 17, "off_value": 0})
+            with self.assertRaises(adapter.ControlError):
+                await c.act("configure", {"force_button": {"device": "dev_a", "on_value": 1, "off_value": 1}})
+            with self.assertRaises(adapter.ControlError):
+                await c.act("configure", {"force_button": {"device": "dev_a", "address": 70000}})
+            await c.act("configure", {"force_button": {}})          # no device: no button
+            self.assertIsNone(c.attributes()["config"]["force_button"])
+        asyncio.run(go())
+
 
 if __name__ == "__main__":
     unittest.main()

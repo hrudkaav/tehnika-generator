@@ -4,7 +4,7 @@
  * License: CC BY-NC-SA 4.0 · канал «ТЕХНіКА» · https://www.youtube.com/@TEXHiKA2024
  */
 (() => {
-  const VERSION = "0.2.3";
+  const VERSION = "0.2.4";
   const DOMAIN = "tehnika_generator";
   const DEFAULT_ENTITY = "sensor.tehnika_generator";
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -24,6 +24,7 @@
   const ACTIVE = new Set(["starting", "connecting", "ramping", "running", "unloading", "disconnecting", "settling", "restore_wait", "restoring"]);
   const STOPPING = new Set(["unloading", "disconnecting", "settling", "restore_wait", "restoring"]);
   const ARM_MS = 6000;
+  const BUSY_PHASES = new Set(["scheduled", ...ACTIVE]);
 
   // ---------- entity slots and how auto-pick recognises each one
   // terms: names of a sure match; probable: names that only suggest it (never green);
@@ -100,6 +101,25 @@
     const d = hass?.devices?.[id];
     return d ? d.name_by_user || d.name || d.model || "" : "";
   }
+
+  // ---------- one holding register through the Solarman integration (GenForce)
+  const REG_DEFAULTS = { address:93, on_value:17, off_value:0 };
+  async function readRegister(hass, cfg) {
+    const res = await hass.callWS({ type:"call_service", domain:"solarman", service:"read_holding_registers",
+      service_data:{ device:cfg.device, address:Number(cfg.address), count:1 }, return_response:true });
+    const data = res?.response || {};
+    const raw = data[String(cfg.address)] ?? data[Number(cfg.address)];
+    const value = Number(raw);
+    if (raw == null || !Number.isFinite(value)) throw new Error("інвертор не повернув значення");
+    return value;
+  }
+  const writeRegister = (hass, cfg, value) => hass.callService("solarman", "write_multiple_registers",
+    { device:cfg.device, address:Number(cfg.address), values:[Number(value)] });
+  const regStateOf = (cfg, value) => value == null ? "" : value === Number(cfg.on_value) ? "on" : value === Number(cfg.off_value) ? "off" : "unknown";
+  const solarmanDevices = (hass) => {
+    const ids = new Set(Object.values(hass?.entities || {}).filter((e) => e.platform === "solarman" && e.device_id).map((e) => e.device_id));
+    return [...ids].map((id) => ({ id, name:deviceName(hass, id) || id })).sort((a, b) => a.name.localeCompare(b.name, "uk", { numeric:true }));
+  };
   function entityWords(hass, st) {
     const reg = hass?.entities?.[st.entity_id];
     const devName = reg?.device_id ? deviceName(hass, reg.device_id) : "";
@@ -306,6 +326,12 @@
     .setup .ico { background:var(--g-warn-soft); color:var(--g-warn-ink); }
     .setup div { flex:1; min-width:0; } .setup b { display:block; font-size:15px; } .setup span { font-size:12.5px; color:var(--g-muted); }
     .setup .b { padding:0 12px; }
+    .b.gf { background:var(--g-err); border-color:var(--g-err); color:#fff; font-size:15px; letter-spacing:.02em; }
+    .gf-state { display:flex; align-items:center; justify-content:center; text-align:center; font-size:13px; font-weight:700; color:var(--g-muted);
+      border:1px dashed var(--g-edge); border-radius:10px; min-height:44px; padding:0 6px; line-height:1.2; grid-column:span 2; }
+    .gf-state[data-s="on"] { color:var(--g-err); border-style:solid; border-color:var(--g-err); }
+    .gf-state[data-s="unknown"], .gf-state[data-s="error"] { color:var(--g-warn-ink); }
+    select.sel { width:100%; height:42px; border-radius:9px; border:1px solid var(--g-edge); background:var(--g-tile); color:var(--g-ink); padding:0 8px; font:inherit; }
     /* settings */
     .top { display:flex; align-items:center; gap:10px; }
     .top h2 { margin:0; font-size:17px; font-weight:800; flex:1; min-width:0; }
@@ -391,6 +417,7 @@
       this.allTypes = false;
       this.toast = null;
       this.offset = 0;
+      this.gf = { value:null, error:"", at:0, reading:false, key:"" };
       this.shadowRoot.addEventListener("click", (e) => this.onClick(e));
       this.shadowRoot.addEventListener("input", (e) => this.onInput(e));
       this.shadowRoot.addEventListener("change", (e) => this.onChange(e));
@@ -456,6 +483,8 @@
       if (el && this.view === "main") el.textContent = this.lineText();
       if (this.armed && Date.now() > this.armedUntil) { this.armed = ""; if (this.view === "main") this.render(); }
       if (this.toast?.ok && this.view === "main" && Date.now() - (this.toast.at || 0) > 5000) { this.toast = null; this.render(); }
+      if (this.gfCfg() && this.view === "main" && !this.gf.reading && Date.now() - this.gf.at > 15000
+        && (typeof document === "undefined" || document.visibilityState !== "hidden")) this.gfRead();
     }
 
     // ---------- actions
@@ -481,6 +510,8 @@
       if (act === "details") { this.details = !this.details; return this.render(); }
       if (act === "journal") { this.details = true; this.journalOpen = true; return this.render(); }
       if (act === "disarm") { this.armed = ""; return this.render(); }
+      if (act === "gf") return this.gfToggle();
+      if (act === "gf-read") { this.gf.at = 0; return this.gfRead(); }
       if (act === "more") { this.more = !this.more; this.armed = ""; return this.render(); }
       if (act === "mode") { this.mode = b.dataset.mode; this.armed = ""; return this.render(); }
       if (act === "dur" || act === "del") {
@@ -532,6 +563,10 @@
         if (list) list.innerHTML = this.pickList();
         return;
       }
+      if (t.dataset.fb) {
+        this.ensureDraft().forceButton[t.dataset.fb] = t.value;
+        return;
+      }
       if (t.dataset.num) {
         const d = this.ensureDraft();
         if (t.dataset.num === "parallel_factor") d.parallel_factor = t.value;
@@ -547,6 +582,66 @@
       if (t.dataset.confirm !== undefined) this.ensureDraft().confirmLive = t.checked;
     }
 
+
+    // ---------- GenForce button in the tile: one register, no scenario
+    gfCfg() {
+      const c = this.a.config?.force_button;
+      return c && c.device ? { ...REG_DEFAULTS, ...c } : null;
+    }
+    async gfRead() {
+      const cfg = this.gfCfg();
+      if (!cfg || !this._hass || this.gf.reading) return this.gf.value;
+      const key = `${cfg.device}:${cfg.address}`;
+      this.gf.reading = true;
+      try { this.gf = { value:await readRegister(this._hass, cfg), error:"", at:Date.now(), reading:false, key }; }
+      catch (err) { this.gf = { value:null, error:err?.message || String(err), at:Date.now(), reading:false, key }; }
+      if (this.view === "main") this.render();
+      return this.gf.value;
+    }
+    gfState() {
+      const cfg = this.gfCfg();
+      if (!cfg || this.gf.key !== `${cfg.device}:${cfg.address}`) return "";
+      return this.gf.error ? "error" : regStateOf(cfg, this.gf.value);
+    }
+    async gfToggle() {
+      const cfg = this.gfCfg(), current = this.gfState();
+      if (!cfg || (current !== "on" && current !== "off")) return this.render();
+      const want = current === "on" ? "off" : "on", id = `gf-${want}`;
+      if (this.armed !== id) return this.arm(id);
+      this.armed = "";
+      if (BUSY_PHASES.has(this.st?.state)) return this.render();
+      try {
+        this.gf.at = 0;
+        const fresh = regStateOf(cfg, await this.gfRead());
+        if (fresh !== current) throw new Error(fresh === "unknown" ? `у регістрі ${cfg.address} невідоме значення ${this.gf.value}; нічого не змінено` : "стан змінився, перевірте ще раз; нічого не змінено");
+        await writeRegister(this._hass, cfg, want === "on" ? cfg.on_value : cfg.off_value);
+        this.toast = { text:"GenForce: команду надіслано, перевіряю…", ok:true, at:Date.now() };
+        this.render();
+        await new Promise((r) => setTimeout(r, 3000));
+        this.gf.at = 0;
+        const after = regStateOf(cfg, await this.gfRead());
+        this.toast = after === want ? { text:`GenForce ${want === "on" ? "увімкнено" : "вимкнено"}.`, ok:true, at:Date.now() }
+          : { text:`GenForce: після запису регістр показує ${this.gf.value ?? "—"}; перевірте інвертор.`, ok:false };
+      } catch (err) { this.toast = { text:`GenForce: не вдалося — ${err?.message || err}`, ok:false }; }
+      this.render();
+    }
+    gfHtml() {
+      const cfg = this.gfCfg();
+      if (!cfg) return "";
+      const state = this.gfState(), busy = BUSY_PHASES.has(this.st?.state);
+      const known = state === "on" || state === "off";
+      const text = state === "on" ? "Увімкнено" : state === "off" ? "Вимкнено" : state === "unknown" ? `Невідомо (${this.gf.value})`
+        : state === "error" ? "Не прочитано" : "Читаю…";
+      if (this.armed === "gf-on" || this.armed === "gf-off") {
+        return `<div class="btns"><button class="b gf s3 armed" data-act="gf">${this.armed === "gf-on" ? "Точно увімкнути GenForce?" : "Точно вимкнути GenForce?"}</button>
+          <button class="b" data-act="disarm">Ні</button></div>`;
+      }
+      return `<div class="btns"><button class="b gf s2" data-act="gf" ${busy || !known ? "disabled" : ""} aria-label="GenForce: ${state === "on" ? "вимкнути" : "увімкнути"}">GenForce</button>
+        <span class="gf-state" data-s="${state || "reading"}">${esc(text)}</span></div>
+        ${state === "error" || state === "unknown" ? `<div class="btns"><button class="b s4" data-act="gf-read">GenForce: прочитати ще раз</button></div>` : ""}
+        ${state === "error" ? `<p class="note">GenForce: ${esc(this.gf.error)}</p>` : ""}
+        ${busy ? `<p class="note">GenForce заблоковано, доки йде плавний сценарій.</p>` : ""}`;
+    }
     // ---------- settings state
     openSettings() {
       this.view = "settings"; this.draft = null; this.picking = ""; this.toast = null; this.armed = "";
@@ -571,6 +666,8 @@
           confirmLive:false,
           targetNote:"",
           pruneNote:"",
+          forceButton:c.force_button ? { ...REG_DEFAULTS, ...c.force_button }
+            : { ...REG_DEFAULTS, device:solarmanDevices(this._hass).some((x) => x.id === master) ? master : "" },
         };
         this.prune();
         this.replan();
@@ -655,6 +752,8 @@
       for (const [k, v] of Object.entries(d.settings)) { const n = Number(String(v).replace(",", ".")); if (isFinite(n)) settings[k] = n; }
       const payload = { entities:d.entities, settings, simulation:d.simulation, parallel_factor:Math.max(1, Math.round(Number(d.parallel_factor) || 1)) };
       if (d.found.length) payload.devices = d.devices;
+      const fb = d.forceButton;
+      payload.force_button = fb.device ? { device:fb.device, address:Number(fb.address), on_value:Number(fb.on_value), off_value:Number(fb.off_value) } : {};
       const ok = await this.call("configure", payload);
       if (ok) { this.draft = null; this.view = "main"; this.toast = { text:"Збережено на сервері.", ok:true, at:Date.now() }; this.render(); }
     }
@@ -694,7 +793,7 @@
       const title = esc(this.config.title || "Генератор");
       if (missing && !sim) {
         return `<div class="setup"><div class="ico">${GEN_ICON}</div><div><b>${title}</b><span>Ще не налаштовано: прив’яжіть сутності</span></div>
-          <button class="b main" data-act="gear">Налаштувати</button></div>`;
+          <button class="b main" data-act="gear">Налаштувати</button></div>${this.gfHtml()}`;
       }
       const factor = a.config?.parallel_factor || 1;
       const target = a.target_w;
@@ -731,7 +830,7 @@
         btns = `<div class="btns"><button class="b stop s3${this.armed === "stop" ? " armed" : ""}" data-act="stop">${this.armed === "stop" ? "Точно зупинити?" : "Плавна зупинка"}</button>
           <button class="b" data-act="details" aria-expanded="${this.details}">${this.details ? "Сховати" : "Подробиці"}</button></div>`;
       }
-      return `${head}${bar}${btns}${this.details ? this.detailsHtml() : ""}`;
+      return `${head}${bar}${btns}${this.gfHtml()}${this.details ? this.detailsHtml() : ""}`;
     }
 
     moreHtml() {
@@ -835,6 +934,18 @@
         <h3>Необов’язкові</h3>${SLOTS.filter((s) => !s.need && !s.extra).map((s) => this.slotHtml(s)).join("")}
         <details${SLOTS.some((s) => s.extra && !this.isEmpty(s.key)) ? " open" : ""}><summary>Додатково: окреме читання ліміту й Gen Force</summary>
           <div class="list">${SLOTS.filter((s) => s.extra).map((s) => this.slotHtml(s)).join("")}</div></details>
+        <h3>Кнопка GenForce</h3>
+        <div class="slot" data-state="${d.forceButton.device ? "set" : "none"}">
+          <div class="slot-head"><b>Червона кнопка в плитці</b><small>без сценарію, лише один регістр</small></div>
+          <label class="num"><span>Інвертор (пристрій Solarman)</span><select class="sel" data-fb="device">
+            <option value="">— без кнопки GenForce —</option>
+            ${solarmanDevices(this._hass).map((x) => `<option value="${esc(x.id)}" ${x.id === d.forceButton.device ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+          <div class="nums" style="grid-template-columns:repeat(3, minmax(0, 1fr))">
+            <label class="num"><span>Регістр</span><input inputmode="numeric" data-fb="address" value="${esc(d.forceButton.address)}"></label>
+            <label class="num"><span>Увімк.</span><input inputmode="numeric" data-fb="on_value" value="${esc(d.forceButton.on_value)}"></label>
+            <label class="num"><span>Вимк.</span><input inputmode="numeric" data-fb="off_value" value="${esc(d.forceButton.off_value)}"></label></div>
+          <span class="why">Пише в holding-регістр через Solarman. Адреса й значення залежать від моделі інвертора — перевірте біля обладнання. Інше значення в регістрі кнопка показує як «невідомо» й нічого не пише.</span>
+        </div>
         <h3>Числа</h3>
         <div class="nums">${NUMBERS.filter((n) => n.main).map(num).join("")}
           <label class="num"><span>Інверторів у паралелі</span><input inputmode="numeric" data-num="parallel_factor" value="${esc(d.parallel_factor)}"><small>для показу сумарної межі</small></label></div>

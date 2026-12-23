@@ -65,6 +65,24 @@ def _check_settings(cfg: Settings) -> None:
         raise ControlError("Поріг «розвантажено» має бути більшим за поріг «від’єднано»")
 
 
+def _force_button(data) -> dict | None:
+    """Register settings of the GenForce button; no device means no button."""
+    if not isinstance(data, dict) or not str(data.get("device") or "").strip():
+        return None
+    out = {"device": str(data["device"]).strip()}
+    for key, default in (("address", 93), ("on_value", 17), ("off_value", 0)):
+        try:
+            value = int(data.get(key, default))
+        except (TypeError, ValueError):
+            raise ControlError("GenForce: регістр і значення мають бути цілими числами") from None
+        if not 0 <= value <= 65535:
+            raise ControlError("GenForce: регістр і значення мають бути від 0 до 65535")
+        out[key] = value
+    if out["on_value"] == out["off_value"]:
+        raise ControlError("GenForce: значення «увімкнено» і «вимкнено» мають відрізнятися")
+    return out
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     controller = Controller(hass)
     await controller.load()
@@ -135,6 +153,7 @@ def _register_services(hass: HomeAssistant) -> None:
         vol.Optional("simulation"): cv.boolean,
         vol.Optional("parallel_factor"): vol.All(vol.Coerce(int), vol.Range(min=1, max=16)),
         vol.Optional("devices"): list,
+        vol.Optional("force_button"): dict,
     }, extra=vol.PREVENT_EXTRA))
 
 
@@ -147,7 +166,7 @@ class Controller:
         self.unsub = None
         self.latest: Observation | None = None
         # Simulation is on until the owner switches it off in the card.
-        self.conf = {"simulation": True, "parallel_factor": 1, "devices": None,
+        self.conf = {"simulation": True, "parallel_factor": 1, "devices": None, "force_button": None,
                      "entities": {**{k: "" for k in SINGLE}, **{k: [] for k in MULTI}},
                      "settings": asdict(Settings())}
         self.engine = Engine(Settings())
@@ -161,6 +180,10 @@ class Controller:
         self.conf["parallel_factor"] = int(conf.get("parallel_factor", 1) or 1)
         devices = conf.get("devices")
         self.conf["devices"] = [str(d) for d in devices] if isinstance(devices, list) else None
+        try:
+            self.conf["force_button"] = _force_button(conf.get("force_button"))
+        except ControlError:
+            self.conf["force_button"] = None
         self.conf["entities"].update({k: v for k, v in (conf.get("entities") or {}).items()
                                       if k in SINGLE + MULTI})
         self.conf["settings"].update(conf.get("settings") or {})
@@ -200,6 +223,9 @@ class Controller:
                                      if k in {f.name for f in fields(Settings)}})
         if "parallel_factor" in data:
             conf["parallel_factor"] = int(data["parallel_factor"])
+        if "force_button" in data:
+            # GenForce button in the tile: one holding register of the inverter, written through Solarman.
+            conf["force_button"] = _force_button(data["force_button"])
         if "devices" in data:
             # Inverters of the generator system, chosen in the card; only used to prefill the card.
             conf["devices"] = list(dict.fromkeys(str(d) for d in (data["devices"] or []) if d))[:16]
@@ -437,6 +463,7 @@ class Controller:
             "duration_minutes": s.duration // 60,
             "journal": s.journal[-JOURNAL_ATTR:],
             "config": {"entities": self.conf["entities"], "settings": asdict(cfg),
-                       "parallel_factor": factor, "devices": self.conf["devices"]},
+                       "parallel_factor": factor, "devices": self.conf["devices"],
+                       "force_button": self.conf["force_button"]},
             "server_at": time.time(),
         }
