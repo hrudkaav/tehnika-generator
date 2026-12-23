@@ -4,7 +4,7 @@
  * License: CC BY-NC-SA 4.0 · канал «ТЕХНіКА» · https://www.youtube.com/@TEXHiKA2024
  */
 (() => {
-  const VERSION = "0.2.2";
+  const VERSION = "0.2.3";
   const DOMAIN = "tehnika_generator";
   const DEFAULT_ENTITY = "sensor.tehnika_generator";
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -890,81 +890,209 @@
   TehnikaGeneratorCard.autopick = { SLOTS, words, scoreEntity, candidates, findInverters, guessMaster, guessSystem, planMatches };
 
 
-  // ---------- Gen Force: one entity, one button, no algorithm
-  // The entity comes from the card config (entity:) or, if not set, from the Gen Force chosen in the generator tile.
-  // Locked while the soft scenario runs, so the tile never sees Gen Force switched outside its scenario.
+  // ---------- GenForce: one button, no algorithm
+  // Two ways to switch Gen Force:
+  //  · register (default when a device is set): writes one holding register of the inverter through the Solarman
+  //    integration (write_multiple_registers) and reads it back (read_holding_registers). Only the two known values
+  //    count; any other value is «unknown» and the button does nothing.
+  //  · entity: a switch / input_boolean (config «entity», or the Gen Force chosen in the generator tile).
+  // Locked while the soft scenario of the generator tile runs.
   const FORCE_CSS = `${CSS}
     .force-row { display:flex; align-items:center; gap:10px; }
+    .force-row .name { min-width:0; }
     .force-row .b { flex:none; min-width:132px; }
     .force-row .b.on { background:var(--g-warn); border-color:var(--g-warn); color:#241a00; }`;
   const BUSY = new Set(["scheduled", ...ACTIVE]);
+  const POLL_MS = 15000;
+  const FORCE_DEFAULTS = { address:93, on_value:17, off_value:0 };
   class TehnikaGenForceCard extends HTMLElement {
     constructor() {
       super();
       this.attachShadow({ mode:"open" });
       this.armed = "";
       this.toast = null;
+      this.reg = { value:null, error:"", at:0, reading:false };
       this.shadowRoot.addEventListener("click", (e) => this.onClick(e));
     }
-    setConfig(config) { this.config = { status_entity:DEFAULT_ENTITY, ...(config || {}) }; this.render(); }
-    static getStubConfig() { return {}; }
+    setConfig(config) {
+      this.config = { status_entity:DEFAULT_ENTITY, ...FORCE_DEFAULTS, ...(config || {}) };
+      this.reg = { value:null, error:"", at:0, reading:false };
+      this.render();
+      if (this._hass && this.isRegister()) this.readRegister();
+    }
+    static getStubConfig() { return { name:"GenForce" }; }
+    static getConfigElement() { return document.createElement("tehnika-gen-force-card-editor"); }
     getCardSize() { return 1; }
     getGridOptions() { return { columns:6, min_columns:6 }; }
+    isRegister() { return Boolean(this.config?.device) && this.config.mode !== "entity"; }
     set hass(hass) {
-      const key = (h) => { const id = this.entityId(h); return [h?.states?.[id], h?.states?.[this.config?.status_entity]]; };
+      const key = (h) => [h?.states?.[this.entityId(h)], h?.states?.[this.config?.status_entity]];
       const [f0, s0] = key(this._hass), [f1, s1] = key(hass);
+      const first = !this._hass;
       this._hass = hass;
       this.toggleAttribute("dark", hass.themes?.darkMode === true);
+      if (first && this.isRegister()) this.readRegister();
       if (!this.shadowRoot.innerHTML || f0 !== f1 || s0 !== s1) this.render();
     }
-    connectedCallback() { this.timer = setInterval(() => { if (this.armed && Date.now() > this.armedUntil) { this.armed = ""; this.render(); } }, 1000); }
+    connectedCallback() {
+      this.timer = setInterval(() => {
+        if (this.armed && Date.now() > this.armedUntil) { this.armed = ""; this.render(); }
+        if (this.isRegister() && this._hass && !this.reg.reading && Date.now() - this.reg.at > POLL_MS
+          && document.visibilityState !== "hidden") this.readRegister();
+      }, 1000);
+    }
     disconnectedCallback() { clearInterval(this.timer); }
     entityId(hass = this._hass) {
       return this.config?.entity || hass?.states?.[this.config?.status_entity]?.attributes?.config?.entities?.force || "";
     }
+    num(key) { return Math.round(Number(this.config[key])); }
+    // State of the register: "on", "off" or "unknown".
+    regState(value = this.reg.value) {
+      if (value == null) return "";
+      return value === this.num("on_value") ? "on" : value === this.num("off_value") ? "off" : "unknown";
+    }
+    async readRegister() {
+      if (!this._hass || this.reg.reading) return this.reg.value;
+      this.reg.reading = true;
+      try {
+        const res = await this._hass.callWS({ type:"call_service", domain:"solarman", service:"read_holding_registers",
+          service_data:{ device:this.config.device, address:this.num("address"), count:1 }, return_response:true });
+        const data = res?.response || {};
+        const raw = data[String(this.num("address"))] ?? data[this.num("address")];
+        const value = Number(raw);
+        if (raw == null || !Number.isFinite(value)) throw new Error("інвертор не повернув значення");
+        this.reg = { value, error:"", at:Date.now(), reading:false };
+      } catch (err) {
+        this.reg = { value:null, error:err?.message || String(err), at:Date.now(), reading:false };
+      }
+      this.render();
+      return this.reg.value;
+    }
     async onClick(e) {
       const b = e.target.closest("[data-act]");
       if (!b || b.disabled) return;
-      if (b.dataset.act === "disarm") { this.armed = ""; return this.render(); }
-      if (b.dataset.act !== "toggle") return;
-      const id = this.entityId(), st = this._hass.states[id];
-      const turnOn = st?.state !== "on";
-      const want = turnOn ? "on" : "off";
+      const act = b.dataset.act;
+      if (act === "disarm") { this.armed = ""; return this.render(); }
+      if (act === "reread") { this.reg.at = 0; return this.readRegister(); }
+      if (act !== "toggle") return;
+      const reg = this.isRegister();
+      const current = reg ? this.regState() : this._hass.states[this.entityId()]?.state;
+      if (current !== "on" && current !== "off") return this.render();
+      const want = current === "on" ? "off" : "on";
       if (this.armed !== want) { this.armed = want; this.armedUntil = Date.now() + ARM_MS; return this.render(); }
       this.armed = "";
       if (this.busy()) return this.render();
       try {
-        await this._hass.callService(id.split(".")[0], turnOn ? "turn_on" : "turn_off", { entity_id:id });
-        this.toast = null;
-      } catch (err) { this.toast = { text:err?.message || String(err), ok:false }; }
+        if (reg) {
+          // Read again right before writing: write only over the exact value we expect.
+          const fresh = this.regState(await this.readRegister());
+          if (fresh !== current) throw new Error(fresh === "unknown" ? `у регістрі ${this.num("address")} невідоме значення ${this.reg.value}; нічого не змінено`
+            : "стан змінився, перевірте ще раз; нічого не змінено");
+          await this._hass.callService("solarman", "write_multiple_registers",
+            { device:this.config.device, address:this.num("address"), values:[this.num(want === "on" ? "on_value" : "off_value")] });
+          this.toast = { text:"Команду надіслано, перевіряю…", ok:true };
+          this.render();
+          await new Promise((r) => setTimeout(r, 3000));
+          this.reg.at = 0;
+          const after = this.regState(await this.readRegister());
+          this.toast = after === want ? null : { text:`Після запису регістр показує ${this.reg.value ?? "—"}; перевірте інвертор.`, ok:false };
+        } else {
+          const id = this.entityId();
+          await this._hass.callService(id.split(".")[0], want === "on" ? "turn_on" : "turn_off", { entity_id:id });
+          this.toast = null;
+        }
+      } catch (err) { this.toast = { text:`Не вдалося: ${err?.message || err}`, ok:false }; }
       this.render();
     }
     busy() { return BUSY.has(this._hass?.states?.[this.config.status_entity]?.state); }
     render() {
       if (!this.config) return;
-      const hass = this._hass, id = this.entityId(), st = hass?.states?.[id];
-      const title = esc(this.config.name || "Gen Force");
+      const hass = this._hass, reg = this.isRegister();
+      const title = esc(this.config.name || "GenForce");
       let body;
       if (!hass) body = `<p class="note">Завантаження…</p>`;
-      else if (!id) body = `<div class="alert warn">Gen Force не вибрано. Виберіть його в налаштуваннях плитки генератора (шестерня) або вкажіть <b>entity:</b> у картці.</div>`;
-      else if (!st) body = `<div class="alert">Не знайдено сутність <b>${esc(id)}</b>.</div>`;
       else {
-        const on = st.state === "on", known = on || st.state === "off", busy = this.busy();
-        const tone = !known ? "err" : on ? "run" : "idle";
-        const line = !known ? `Стан невідомий (${st.state})` : busy ? `${on ? "Увімкнено" : "Вимкнено"} · іде плавний сценарій на плитці генератора` : on ? "Увімкнено: генератор запускається примусово" : "Вимкнено";
-        const label = this.armed === "on" ? "Точно увімкнути?" : this.armed === "off" ? "Точно вимкнути?" : on ? "Вимкнути" : "Увімкнути";
-        const disabled = busy || !known ? "disabled" : "";
+        let state, line;
+        if (reg) {
+          state = this.regState();
+          const addr = this.num("address");
+          line = this.reg.error ? `Не вдалося прочитати регістр ${addr}: ${this.reg.error}`
+            : state === "" ? "Читаю стан з інвертора…"
+            : state === "unknown" ? `Невідомий стан: у регістрі ${addr} значення ${this.reg.value}`
+            : state === "on" ? "Увімкнено: генератор запускається примусово" : "Вимкнено";
+        } else {
+          const id = this.entityId(), st = hass.states[id];
+          if (!id) { this.paint(`<div class="alert warn">GenForce не налаштовано. Відкрийте «Редагувати картку» й виберіть інвертор (регістр) або сутність.</div>`); return; }
+          if (!st) { this.paint(`<div class="alert">Не знайдено сутність <b>${esc(id)}</b>.</div>`); return; }
+          state = st.state === "on" || st.state === "off" ? st.state : "unknown";
+          line = state === "unknown" ? `Стан невідомий (${st.state})` : state === "on" ? "Увімкнено: генератор запускається примусово" : "Вимкнено";
+        }
+        const busy = this.busy(), known = state === "on" || state === "off", on = state === "on";
+        const tone = this.reg.error || state === "unknown" ? "err" : on ? "run" : "idle";
+        if (busy && known) line = `${on ? "Увімкнено" : "Вимкнено"} · іде плавний сценарій на плитці генератора`;
+        const label = this.armed === "on" ? "Точно увімкнути?" : this.armed === "off" ? "Точно вимкнути?" : !known ? "Недоступно" : on ? "Вимкнути" : "Увімкнути";
         body = `<div class="force-row"><div class="ico" data-tone="${tone}">${GEN_ICON}</div>
             <div class="name" style="cursor:default"><b>${title}</b><span class="line" data-tone="${tone}">${esc(line)}</span></div>
-            <button class="b ${on ? "on" : "main"}${this.armed ? " armed" : ""}" data-act="toggle" ${disabled}>${label}</button></div>
+            <button class="b ${on ? "on" : "main"}${this.armed ? " armed" : ""}" data-act="toggle" ${busy || !known ? "disabled" : ""}>${label}</button></div>
           ${this.armed ? `<div class="btns"><button class="b s4" data-act="disarm">Ні, не треба</button></div>` : ""}
+          ${reg && (this.reg.error || state === "unknown") ? `<div class="btns"><button class="b s4" data-act="reread">Прочитати ще раз</button></div>` : ""}
           ${busy ? `<p class="note">Кнопка заблокована, доки плитка генератора виконує плавний запуск чи зупинку.</p>` : ""}`;
       }
-      const toast = this.toast ? `<div class="toast" role="status">${esc(this.toast.text)}</div>` : "";
+      this.paint(body);
+    }
+    paint(body) {
+      const toast = this.toast ? `<div class="toast${this.toast.ok ? " ok" : ""}" role="status">${esc(this.toast.text)}</div>` : "";
       this.shadowRoot.innerHTML = `<style>${FORCE_CSS}</style><ha-card><div class="wrap">${body}${toast}</div></ha-card>`;
     }
   }
+
+  // Visual editor of the GenForce card («Редагувати картку»).
+  class TehnikaGenForceEditor extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode:"open" });
+      this.shadowRoot.addEventListener("change", (e) => this.onChange(e));
+    }
+    setConfig(config) { this.config = { ...config }; this.render(); }
+    set hass(hass) { const first = !this._hass; this._hass = hass; if (first) this.render(); }
+    solarmanDevices() {
+      const ids = new Set(Object.values(this._hass?.entities || {}).filter((e) => e.platform === "solarman" && e.device_id).map((e) => e.device_id));
+      return [...ids].map((id) => ({ id, name:deviceName(this._hass, id) || id })).sort((a, b) => a.name.localeCompare(b.name, "uk", { numeric:true }));
+    }
+    onChange(e) {
+      const t = e.target, key = t.dataset.key;
+      if (!key) return;
+      const next = { ...this.config };
+      let value = t.type === "radio" ? t.value : t.value.trim();
+      if (["address", "on_value", "off_value"].includes(key)) value = value === "" ? undefined : Math.max(0, Math.min(65535, Math.round(Number(value))));
+      if (value === "" || value === undefined || Number.isNaN(value)) delete next[key]; else next[key] = value;
+      this.config = next;
+      this.dispatchEvent(new CustomEvent("config-changed", { detail:{ config:next }, bubbles:true, composed:true }));
+      if (key === "mode") this.render();
+    }
+    render() {
+      if (!this.config || !this._hass) return;
+      const c = this.config, mode = c.mode === "entity" ? "entity" : "register";
+      const devs = this.solarmanDevices();
+      const ents = Object.keys(this._hass.states).filter((id) => /^(switch|input_boolean)\./.test(id)).sort();
+      const field = (key, label, ph) => `<label class="num"><span>${label}</span><input inputmode="numeric" data-key="${key}" value="${esc(c[key] ?? "")}" placeholder="${ph}"></label>`;
+      this.shadowRoot.innerHTML = `<style>${CSS} .ed{display:grid;gap:10px;padding:4px 0} select{width:100%;height:42px;border-radius:9px;border:1px solid var(--g-edge);background:var(--g-tile);color:var(--g-ink);padding:0 8px;font:inherit}
+        .radio{display:flex;gap:8px;align-items:center;min-height:40px;font-size:14px} .radio input{width:20px;height:20px}</style>
+        <div class="ed">
+          <label class="num"><span>Назва</span><input data-key="name" value="${esc(c.name ?? "")}" placeholder="GenForce"></label>
+          <label class="radio"><input type="radio" name="mode" data-key="mode" value="register" ${mode === "register" ? "checked" : ""}>Регістр інвертора через Solarman</label>
+          <label class="radio"><input type="radio" name="mode" data-key="mode" value="entity" ${mode === "entity" ? "checked" : ""}>Сутність-перемикач</label>
+          ${mode === "register" ? `<label class="num"><span>Інвертор (пристрій Solarman)</span><select data-key="device"><option value="">— виберіть —</option>
+              ${devs.map((d) => `<option value="${esc(d.id)}" ${d.id === c.device ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select></label>
+            <div class="nums">${field("address", "Регістр (holding)", FORCE_DEFAULTS.address)}${field("on_value", "Значення «увімкнено»", FORCE_DEFAULTS.on_value)}${field("off_value", "Значення «вимкнено»", FORCE_DEFAULTS.off_value)}</div>
+            <p class="note">Адреса й значення залежать від моделі інвертора. За замовчуванням — регістр 93: 17 увімкнено, 0 вимкнено. Перевірте на своєму інверторі, біля обладнання. Будь-яке інше значення в регістрі картка показує як невідоме й нічого не перемикає.</p>`
+          : `<label class="num"><span>Сутність Gen Force</span><select data-key="entity"><option value="">— з налаштувань плитки генератора —</option>
+              ${ents.map((id) => `<option value="${esc(id)}" ${id === c.entity ? "selected" : ""}>${esc(this._hass.states[id]?.attributes?.friendly_name || id)} · ${esc(id)}</option>`).join("")}</select></label>`}
+        </div>`;
+    }
+  }
   TehnikaGeneratorCard.forceCard = TehnikaGenForceCard;
+  if (!customElements.get("tehnika-gen-force-card-editor")) customElements.define("tehnika-gen-force-card-editor", TehnikaGenForceEditor);
   if (!customElements.get("tehnika-gen-force-card")) customElements.define("tehnika-gen-force-card", TehnikaGenForceCard);
   if (!customElements.get("tehnika-generator-card")) customElements.define("tehnika-generator-card", TehnikaGeneratorCard);
   window.customCards = window.customCards || [];
@@ -972,6 +1100,6 @@
     window.customCards.push({ type:"tehnika-generator-card", name:"ТЕХНіКА Генератор", description:"Плитка плавного пуску й скиду генератора (Gen Force + Gen Shaving)", preview:false });
   }
   if (!window.customCards.some((c) => c.type === "tehnika-gen-force-card")) {
-    window.customCards.push({ type:"tehnika-gen-force-card", name:"ТЕХНіКА Gen Force", description:"Одна кнопка: увімкнути або вимкнути Gen Force, без алгоритмів", preview:false });
+    window.customCards.push({ type:"tehnika-gen-force-card", name:"ТЕХНіКА GenForce", description:"Одна кнопка GenForce: регістр інвертора через Solarman або перемикач, без алгоритмів", preview:false });
   }
 })();
