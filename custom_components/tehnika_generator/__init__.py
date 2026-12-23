@@ -235,17 +235,18 @@ class Controller:
                  "connected": "сигнал підключення"}
         missing = [names[k] for k in ("limit", "force", "power", "connected") if not e.get(k)]
         if missing:
-            raise ControlError("Не вибрано: " + ", ".join(missing))
+            raise ControlError("Не вибрано: " + ", ".join(missing) + ". Відкрийте шестерню на плитці й прив’яжіть сутності")
         if not e["limit"].startswith(("number.", "input_number.")):
-            raise ControlError("Gen Shaving має бути числом (number)")
+            raise ControlError("Для «Ліміт Gen Shaving» потрібна сутність-число (number), а не сенсор чи перемикач")
         if not e["force"].startswith(("switch.", "input_boolean.")):
             raise ControlError("Gen Force має бути перемикачем (switch)")
         state = self.hass.states.get(e["limit"])
         if not state or state.state in ("unknown", "unavailable"):
-            raise ControlError("Сутність Gen Shaving зараз недоступна")
+            raise ControlError("Сутність «Ліміт Gen Shaving» зараз недоступна (немає значення від інвертора). "
+                               "Перевірте зв’язок з інвертором і спробуйте ще раз")
         unit = state.attributes.get("unit_of_measurement")
         if unit not in ("W", "kW"):
-            raise ControlError("Gen Shaving має бути у W або kW")
+            raise ControlError("«Ліміт Gen Shaving» має бути у W або kW; вибрана сутність має інші одиниці")
         try:
             scale = 1000 if unit == "kW" else 1
             low = float(state.attributes["min"]) * scale
@@ -253,7 +254,7 @@ class Controller:
         except (KeyError, TypeError, ValueError):
             return
         if low > cfg.initial or high < cfg.max_target:
-            raise ControlError(f"Діапазон Gen Shaving ({low:g}…{high:g} Вт) не вміщає старт "
+            raise ControlError(f"Діапазон «Ліміт Gen Shaving» ({low:g}…{high:g} Вт) не вміщає Старт "
                                f"{cfg.initial:g} Вт і ціль {cfg.max_target:g} Вт")
 
     # ---------- reading equipment
@@ -352,7 +353,7 @@ class Controller:
                 self.notify()
                 return
             if not self.conf["simulation"] and self.missing():
-                raise ControlError("Спершу виберіть сутності в налаштуваннях картки")
+                raise ControlError("Спершу виберіть сутності: відкрийте шестерню на плитці")
             o = self.observe(now)
             command = None
             if name == "start":

@@ -141,13 +141,15 @@ class Engine:
 
     def _fresh(self, now, o):
         if not o.valid(now, self.cfg):
-            raise ControlError("Немає свіжих достовірних даних; автоматичні зміни призупинено")
+            raise ControlError("Немає свіжих даних від інвертора: одна з вибраних сутностей недоступна або давно не оновлювалась. "
+                               "Перевірте зв’язок з інвертором; автоматичні зміни призупинено")
 
     def _target_ok(self, value):
         if not self.cfg.initial <= value <= self.cfg.max_target:
             raise ControlError(
-                f"Поточний ліміт Gen Shaving ({value:g} Вт) має бути від стартового "
-                f"{self.cfg.initial:g} Вт до дозволеної цілі {self.cfg.max_target:g} Вт")
+                f"Поточний ліміт Gen Shaving ({value:g} Вт) поза дозволеними межами: має бути від Старту "
+                f"{self.cfg.initial:g} Вт до «Дозволена ціль» {self.cfg.max_target:g} Вт. "
+                f"Змініть «Дозволена ціль» у налаштуваннях плитки (шестерня) або ліміт Gen Shaving в інверторі")
 
     def request_start(self, now, o, duration=0, delay=0):
         if self.s.phase != "off":
@@ -158,9 +160,10 @@ class Engine:
             raise ControlError("Затримка: 30 хв — 10 год; оберіть тривалість роботи")
         self._fresh(now, o)
         if o.force.value or not o.detached or abs(o.watts) >= self.cfg.zero_power:
-            raise ControlError("Генератор уже активний або не підтверджено від’єднання")
+            raise ControlError("Генератор уже підключений або Gen Force увімкнено: плавний запуск можливий лише з вимкненого стану")
         if not o.shaving_on:
-            raise ControlError("Gen Peak Shaving не ввімкнений")
+            raise ControlError("Gen Peak Shaving вимкнений в інверторі: увімкніть його (перемикач «Дозвіл Gen Peak Shaving» "
+                               "у налаштуваннях плитки показує, який саме), потім запускайте")
         self._target_ok(o.limit.value)
         journal = self.s.journal
         self.s = Session(journal=journal, duration=duration, log_seq=self.s.log_seq)

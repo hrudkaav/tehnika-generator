@@ -4,7 +4,7 @@
  * License: CC BY-NC-SA 4.0 · канал «ТЕХНіКА» · https://www.youtube.com/@TEXHiKA2024
  */
 (() => {
-  const VERSION = "0.2.1";
+  const VERSION = "0.2.2";
   const DOMAIN = "tehnika_generator";
   const DEFAULT_ENTITY = "sensor.tehnika_generator";
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -889,9 +889,89 @@
   // For tests: the auto-pick functions without the DOM.
   TehnikaGeneratorCard.autopick = { SLOTS, words, scoreEntity, candidates, findInverters, guessMaster, guessSystem, planMatches };
 
+
+  // ---------- Gen Force: one entity, one button, no algorithm
+  // The entity comes from the card config (entity:) or, if not set, from the Gen Force chosen in the generator tile.
+  // Locked while the soft scenario runs, so the tile never sees Gen Force switched outside its scenario.
+  const FORCE_CSS = `${CSS}
+    .force-row { display:flex; align-items:center; gap:10px; }
+    .force-row .b { flex:none; min-width:132px; }
+    .force-row .b.on { background:var(--g-warn); border-color:var(--g-warn); color:#241a00; }`;
+  const BUSY = new Set(["scheduled", ...ACTIVE]);
+  class TehnikaGenForceCard extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode:"open" });
+      this.armed = "";
+      this.toast = null;
+      this.shadowRoot.addEventListener("click", (e) => this.onClick(e));
+    }
+    setConfig(config) { this.config = { status_entity:DEFAULT_ENTITY, ...(config || {}) }; this.render(); }
+    static getStubConfig() { return {}; }
+    getCardSize() { return 1; }
+    getGridOptions() { return { columns:6, min_columns:6 }; }
+    set hass(hass) {
+      const key = (h) => { const id = this.entityId(h); return [h?.states?.[id], h?.states?.[this.config?.status_entity]]; };
+      const [f0, s0] = key(this._hass), [f1, s1] = key(hass);
+      this._hass = hass;
+      this.toggleAttribute("dark", hass.themes?.darkMode === true);
+      if (!this.shadowRoot.innerHTML || f0 !== f1 || s0 !== s1) this.render();
+    }
+    connectedCallback() { this.timer = setInterval(() => { if (this.armed && Date.now() > this.armedUntil) { this.armed = ""; this.render(); } }, 1000); }
+    disconnectedCallback() { clearInterval(this.timer); }
+    entityId(hass = this._hass) {
+      return this.config?.entity || hass?.states?.[this.config?.status_entity]?.attributes?.config?.entities?.force || "";
+    }
+    async onClick(e) {
+      const b = e.target.closest("[data-act]");
+      if (!b || b.disabled) return;
+      if (b.dataset.act === "disarm") { this.armed = ""; return this.render(); }
+      if (b.dataset.act !== "toggle") return;
+      const id = this.entityId(), st = this._hass.states[id];
+      const turnOn = st?.state !== "on";
+      const want = turnOn ? "on" : "off";
+      if (this.armed !== want) { this.armed = want; this.armedUntil = Date.now() + ARM_MS; return this.render(); }
+      this.armed = "";
+      if (this.busy()) return this.render();
+      try {
+        await this._hass.callService(id.split(".")[0], turnOn ? "turn_on" : "turn_off", { entity_id:id });
+        this.toast = null;
+      } catch (err) { this.toast = { text:err?.message || String(err), ok:false }; }
+      this.render();
+    }
+    busy() { return BUSY.has(this._hass?.states?.[this.config.status_entity]?.state); }
+    render() {
+      if (!this.config) return;
+      const hass = this._hass, id = this.entityId(), st = hass?.states?.[id];
+      const title = esc(this.config.name || "Gen Force");
+      let body;
+      if (!hass) body = `<p class="note">Завантаження…</p>`;
+      else if (!id) body = `<div class="alert warn">Gen Force не вибрано. Виберіть його в налаштуваннях плитки генератора (шестерня) або вкажіть <b>entity:</b> у картці.</div>`;
+      else if (!st) body = `<div class="alert">Не знайдено сутність <b>${esc(id)}</b>.</div>`;
+      else {
+        const on = st.state === "on", known = on || st.state === "off", busy = this.busy();
+        const tone = !known ? "err" : on ? "run" : "idle";
+        const line = !known ? `Стан невідомий (${st.state})` : busy ? `${on ? "Увімкнено" : "Вимкнено"} · іде плавний сценарій на плитці генератора` : on ? "Увімкнено: генератор запускається примусово" : "Вимкнено";
+        const label = this.armed === "on" ? "Точно увімкнути?" : this.armed === "off" ? "Точно вимкнути?" : on ? "Вимкнути" : "Увімкнути";
+        const disabled = busy || !known ? "disabled" : "";
+        body = `<div class="force-row"><div class="ico" data-tone="${tone}">${GEN_ICON}</div>
+            <div class="name" style="cursor:default"><b>${title}</b><span class="line" data-tone="${tone}">${esc(line)}</span></div>
+            <button class="b ${on ? "on" : "main"}${this.armed ? " armed" : ""}" data-act="toggle" ${disabled}>${label}</button></div>
+          ${this.armed ? `<div class="btns"><button class="b s4" data-act="disarm">Ні, не треба</button></div>` : ""}
+          ${busy ? `<p class="note">Кнопка заблокована, доки плитка генератора виконує плавний запуск чи зупинку.</p>` : ""}`;
+      }
+      const toast = this.toast ? `<div class="toast" role="status">${esc(this.toast.text)}</div>` : "";
+      this.shadowRoot.innerHTML = `<style>${FORCE_CSS}</style><ha-card><div class="wrap">${body}${toast}</div></ha-card>`;
+    }
+  }
+  TehnikaGeneratorCard.forceCard = TehnikaGenForceCard;
+  if (!customElements.get("tehnika-gen-force-card")) customElements.define("tehnika-gen-force-card", TehnikaGenForceCard);
   if (!customElements.get("tehnika-generator-card")) customElements.define("tehnika-generator-card", TehnikaGeneratorCard);
   window.customCards = window.customCards || [];
   if (!window.customCards.some((c) => c.type === "tehnika-generator-card")) {
     window.customCards.push({ type:"tehnika-generator-card", name:"ТЕХНіКА Генератор", description:"Плитка плавного пуску й скиду генератора (Gen Force + Gen Shaving)", preview:false });
+  }
+  if (!window.customCards.some((c) => c.type === "tehnika-gen-force-card")) {
+    window.customCards.push({ type:"tehnika-gen-force-card", name:"ТЕХНіКА Gen Force", description:"Одна кнопка: увімкнути або вимкнути Gen Force, без алгоритмів", preview:false });
   }
 })();
